@@ -332,9 +332,9 @@ return {
             end
         end
         assert(footerNode ~= nil and #footerNode.children == 1 and footerNode.children[1].id == "mods_refresh")
-        assert(UiKit.TabVariants.Palette == "palette" and UiKit.TabVariants.Rounded == "rounded")
-        local paletteTabs = UiKit.Tabs({ id = "t_pal", variant = UiKit.TabVariants.Segmented, tabs = { UiKit.Tab({ id = "a", label = "A" }) } })
-        assert(string.find(paletteTabs.className or "", "simoder%-tabs%-segmented", 1) ~= nil)
+        assert(UiKit.TabVariants.Palette == "palette" and UiKit.TabVariants.Horizontal == "horizontal")
+        local horizontalTabs = UiKit.Tabs({ id = "t_pal", variant = UiKit.TabVariants.Horizontal, tabs = { UiKit.Tab({ id = "a", label = "A" }) } })
+        assert(horizontalTabs.source == UiKit.GameUi.Common.HorizontalTab and horizontalTabs.tone == UiKit.TabVariants.Horizontal)
         modsUi.stop()
 
         -- Verify ModInterfaces.isInstalled / isEnabled and UiKit.Custom.* validation
