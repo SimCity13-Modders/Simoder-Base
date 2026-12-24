@@ -313,3 +313,20 @@ test("Custom.Tabs switches tabs without stretching and nativeDeserialize logs er
     syncWinNode(env, { kind: "game_layout", id: "broken_info", value: "Layouts/GlobalUI/InfoButton.js" }, 2);
     assert.ok(env.errors.some((e) => e.includes("Native control unavailable") || e.includes("Deserialize threw")), "Expected diagnostic console.error on mount failure");
 });
+
+test("sync reply reports host-configured UI limits and observable console drop/truncation telemetry", () => {
+    const env = createDomEnv();
+    const limits = { events: { queue: 1, consoleLogEntries: 1, consoleMessageLength: 16 } };
+    const first = JSON.parse(env.apply(JSON.stringify({ op: "sync", revision: 1, reloadGen: 0, limits, patches: [] })));
+    assert.equal(first.ok, true, first.error || "sync failed");
+    assert.equal(first.limitsTelemetry.limits.queue, 1);
+    assert.equal(first.limitsTelemetry.limits.consoleLogEntries, 1);
+    assert.equal(first.limitsTelemetry.limits.consoleMessageLength, 16);
+
+    env.window.console.log("12345678901234567890");
+    env.window.console.log("dropped");
+    const second = JSON.parse(env.apply(JSON.stringify({ op: "sync", revision: 2, reloadGen: 0, limits, patches: [] })));
+    assert.equal(second.ok, true, second.error || "sync failed");
+    assert.equal(second.limitsTelemetry.consoleLogsTruncated, 1);
+    assert.equal(second.limitsTelemetry.consoleLogsDropped, 1);
+});

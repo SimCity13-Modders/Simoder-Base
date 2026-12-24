@@ -4,21 +4,31 @@
  */
 
 import stylesCss from "./styles.css";
-import { installTelemetryHooks } from "./bridge-telemetry";
-import { observeCurrentViews } from "./phase-observer";
+import { installEngineObservationHook, installTelemetryHooks } from "./bridge-telemetry";
+import { drainEngineObservations } from "./engine-observations";
+import { getLoadingStatusOwner, observeCityReadiness, observeCurrentViews } from "./phase-observer";
 import { attachModalSentinel, getUiManager, installCameraInputGuard } from "./scrui-adapter";
 import { applyModifyProps, resolvePatchTarget } from "./anchors/control-target";
 import { positionLauncherSlot } from "./anchors/launcher";
 import { positionAfterText } from "./anchors/native-anchor";
+import { clearRegionTileButtons, findLiveRegionContext, positionRegionSlot, resolveActiveCityUid } from "./anchors/region-view";
+import { forgetRememberedRegionContext, hideRegionActions, rememberRegionContext, resolveReportedRegionContext, shouldClearRegionContext } from "./anchors/region-context";
+import { installRegionMapClaimRouting } from "./anchors/region-map-claim";
+import { applyClaimOverlay } from "./anchors/claim-overlay";
+import { applyUiActions } from "./ui-actions";
 import { nativeTabMinWidth, nativeTabWidths } from "./reconciler/native-tab-sizing";
-import { positionMainMenuSlot, removeVanillaHubButton } from "./anchors/main-menu-hub";
-import { clearRegionTileButtons, positionRegionSlot } from "./anchors/region-view";
-import { findInGameEscapeMenu, mountVanillaEscButton, removeVanillaEscButton } from "./anchors/escape-menu";
 import { renderDeclarativeNode } from "./reconciler/widgets";
+import { restoreLivePatches, syncScruiPatches } from "./reconciler/scrui-patcher";
+import { isNativeChromePatch } from "./anchors/scrui-target";
+import type { ScruiPatchDescriptor } from "./anchors/scrui-target";
+import { positionLoadingStatus, renderLoadingStatus, traceLoadingSurface } from "./loading-status";
 import { eventsForGeneration } from "./patch-events";
+import { applyUiLimits, uiLimitsTelemetry } from "./limits";
 import { releaseMountLayouts } from "./reconciler/native-layout-registry";
 import { preserveSplitDrawerScroll } from "./reconciler/split-stage";
 import { closeCustomComboPortal, syncCustomLayouts } from "./custom/index";
+import { composeGameCss, composeRawGameLayouts, defaultAppWindowAssetsRequest, defaultLauncherAssetsRequest } from "./game-assets/index";
+import type { GameAssetsRequest, RawGameCssBundle } from "./game-assets/index";
 
 function ensureStyles(doc: Document): void {
     const existing = doc.getElementById("simoder-ui-styles");
@@ -53,10 +63,41 @@ function ensureGameStylesFallback(doc: Document, gameCss: string): boolean {
     return true;
 }
 
-function hasNativeGameStyles(doc: Document): boolean {
-    if (typeof window !== "undefined" && (window as any).__simoderMockPhase === "app.window") {
-        return true;
+
+function isAppWindowContext(): boolean {
+    return typeof window !== "undefined" && !!(window as any).__simoderAppWindowId;
+}
+
+/** Fetch raw CSS/font payload from the AppWindow host raw-asset endpoint (same-origin XHR). */
+function fetchRawGameAssets(request: GameAssetsRequest): RawGameCssBundle | null {
+    if (typeof XMLHttpRequest === "undefined") { return null; }
+    const sheets: string[] = [];
+    for (let i = 0; i < request.stylesheets.length; i += 1) {
+        let hex = request.stylesheets[i].toString(16).toUpperCase();
+        while (hex.length < 8) { hex = "0" + hex; }
+        sheets.push(hex);
     }
+    let url = "/game/raw/assets.json?mode=" + request.mode + "&stylesheets=" + sheets.join(",");
+    if (request.fonts) { url += "&fonts=1"; }
+    try {
+        const xhr = new XMLHttpRequest();
+        xhr.open("GET", url, false);
+        xhr.send(null);
+        if (xhr.status !== 200 || !xhr.responseText) { return null; }
+        return JSON.parse(xhr.responseText);
+    } catch (_e) {
+        return null;
+    }
+}
+
+/** Resolve the raw asset request Base must ask the host for, if any. */
+function assetRequestFor(host: any, doc: Document, request: GameAssetsRequest | null): GameAssetsRequest | null {
+    if (request) { return request; }
+    if (hasNativeGameStyles(doc)) { return null; }
+    return isAppWindowContext() ? defaultAppWindowAssetsRequest() : defaultLauncherAssetsRequest();
+}
+
+function hasNativeGameStyles(doc: Document): boolean {
     if (doc.getElementById("simoder-game-css-fallback")) {
         return true;
     }
@@ -78,45 +119,11 @@ function hasNativeGameStyles(doc: Document): boolean {
     return false;
 }
 
-function applySkipIntroIfRequested(host: any, packet: any): void {
-    const w = window as any;
-    const sim = w.simcity || null;
-    if (packet.skipIntro !== true || !sim) {
-        return;
-    }
-    if (sim.cLauncher3D) {
-        sim.cLauncher3D.mSkipIntroMovie = true;
-    }
-    if (sim.gSessionManager && typeof sim.gSessionManager.SetSkipMovie === "function") {
-        sim.gSessionManager.SetSkipMovie(true);
-    }
-    if (!host.skipIntroPatched && sim.cCurtainUIHandler && sim.cCurtainUIHandler.prototype) {
-        host.skipIntroPatched = true;
-        const curtainProto = sim.cCurtainUIHandler.prototype;
-        curtainProto.Show = function () {
-            if (sim.cLauncher3D) { sim.cLauncher3D.mSkipIntroMovie = true; }
-            if (sim.gSessionManager && typeof sim.gSessionManager.SetSkipMovie === "function") {
-                sim.gSessionManager.SetSkipMovie(true);
-            }
-            if (typeof this.OnIntroMovieStop === "function") {
-                this.OnIntroMovieStop();
-            }
-        };
-        curtainProto.PlayIntroMovie = function () {
-            this.mMoviePlaying = false;
-            if (typeof this.DestroyListeners === "function") { this.DestroyListeners(); }
-            if (typeof this.OnIntroMovieStop === "function") { this.OnIntroMovieStop(); }
-        };
-    }
-    if (sim.gCurtainUIHandler && sim.gCurtainUIHandler.mMoviePlaying && typeof sim.gCurtainUIHandler.StopIntroMovie === "function") {
-        sim.gCurtainUIHandler.StopIntroMovie();
-    }
-}
-
 function slotClassFor(viewName: string, slotName: string): string {
     if (slotName === "window.root") { return "simoder-app-window-slot"; }
     if (slotName === "modal.overlay") { return "simoder-modal-slot"; }
     if (slotName === "region.actions") { return "simoder-slot-region"; }
+    if (slotName === "loading.status") { return "simoder-slot-loading"; }
     if (slotName === "hud.top") { return "simoder-slot-hud-top"; }
     if (slotName === "hud.dock") { return "simoder-slot-hud-dock"; }
     if (slotName === "hud.windows") { return "simoder-slot-hud-windows"; }
@@ -130,7 +137,7 @@ function positionSlotContainer(host: any, doc: Document, container: HTMLElement,
         return;
     }
     if (slotName === "region.actions") {
-        positionRegionSlot(host, doc, container);
+        positionRegionSlot(host, doc, container, viewName);
         return;
     }
     if (slotName !== "menu.actions") {
@@ -176,16 +183,6 @@ function positionSlotContainer(host: any, doc: Document, container: HTMLElement,
                 control.SetPosition(Math.round(a.left - b.left), Math.round(a.top - b.top), control.mWidth, control.mHeight);
             }
         }
-    } else if (viewName === "main.menu") {
-        positionMainMenuSlot(host, doc, container);
-    } else if (viewName === "ingame.options") {
-        const esc = findInGameEscapeMenu();
-        if (!esc) {
-            container.style.display = "none";
-            removeVanillaEscButton(doc);
-            return;
-        }
-        mountVanillaEscButton(doc, container, esc);
     }
 }
 
@@ -312,6 +309,7 @@ export default function applyPatch(rawPacket: string): string {
                 revision: -1,
                 reloadGen: -1,
                 lastPhase: "",
+                currentPhase: "",
                 events: [],
                 consoleLogs: [],
                 activeModalClose: null,
@@ -321,19 +319,34 @@ export default function applyPatch(rawPacket: string): string {
             };
         }
         const host = w.__simoderUiHost;
+        applyUiLimits(host, packet);
         host.consoleLogs = host.consoleLogs || [];
-        installTelemetryHooks(host);
-        installCameraInputGuard();
-
-        if (!host.customResizeBound && typeof window !== "undefined" && typeof window.addEventListener === "function") {
-            host.customResizeBound = true;
-            window.addEventListener("resize", function () {
-                syncCustomLayouts(host, doc);
-            }, false);
-        }
-
+        // Generic page-side hook for the host QA transport: the host forwards a requested
+        // action id without interpreting it; Base owns the action semantics (for example
+        // `intro.skip`). The hook is idempotent and refreshed on every sync.
+        w.__simoderBaseUiAction = function (actionId: any, enabled: any) {
+            const actions: any = {};
+            actions[String(actionId)] = enabled === true;
+            return applyUiActions(host, { uiActions: actions });
+        };
         const obs = observeCurrentViews(host);
+        // The calling document's phase, read by action payload selection (region-context.ts).
+        host.currentPhase = obs.phase;
+        if (obs.phase !== "main.menu") {
+            // The region actions slot lives inside the region window; hide it as soon as the
+            // game leaves the menu so it cannot leak over the loading screen.
+            hideRegionActions(doc);
+        }
+        // The remembered copy may still feed reported region context in `ingame.options`;
+        // `open_region_mods` action values ignore it outside `main.menu`/`loading` (region-context.ts).
+        if (obs.phase !== "main.menu" && obs.phase !== "loading" && obs.phase !== "ingame.options" && obs.phase.indexOf("ingame.") !== 0) {
+            forgetRememberedRegionContext();
+        }
         if (packet.op === "observe") {
+            const observedContext = resolveReportedRegionContext(host, obs.phase, findLiveRegionContext);
+            if (observedContext && (obs.phase === "main.menu" || obs.phase === "loading")) {
+                rememberRegionContext(observedContext);
+            }
             syncCustomLayouts(host, doc);
             syncNativeModalControls(host);
             return JSON.stringify({
@@ -341,29 +354,70 @@ export default function applyPatch(rawPacket: string): string {
                 observation: obs,
                 events: [],
                 consoleLogs: [],
-                activeRegionId: (host.activeRegionContext && host.activeRegionContext.regionId) ? String(host.activeRegionContext.regionId) : null,
+                activeRegionId: (observedContext && observedContext.regionId) ? String(observedContext.regionId) : null,
+                activeRegionTemplate: (observedContext && observedContext.templateName) ? String(observedContext.templateName) : null,
+                activeCityUid: resolveActiveCityUid(observedContext),
                 needsGameCss: !hasNativeGameStyles(doc),
+                gameAssetsRequestV1: assetRequestFor(host, doc, null),
             });
         }
         if (!doc.body) {
             return JSON.stringify({ ok: false, error: "document.body unavailable" });
         }
+        installTelemetryHooks(host);
+        installCameraInputGuard();
+        if (!host.customResizeBound && typeof window.addEventListener === "function") {
+            host.customResizeBound = true;
+            window.addEventListener("resize", function () {
+                syncCustomLayouts(host, doc);
+                positionLoadingStatus(doc);
+            }, false);
+        }
+        installEngineObservationHook(host, getUiManager());
 
         let gameLayoutsChanged = false;
         if (packet.op === "sync") {
-            const layouts = packet.gameLayouts && typeof packet.gameLayouts === "object" ? packet.gameLayouts : {};
+            let layouts: any = {};
+            if (packet.gameLayoutsRaw && typeof packet.gameLayoutsRaw === "object") {
+                layouts = composeRawGameLayouts(packet.gameLayoutsRaw);
+            } else if (packet.gameLayouts && typeof packet.gameLayouts === "object") {
+                layouts = packet.gameLayouts;
+            }
             const layoutFingerprint = JSON.stringify(layouts);
             gameLayoutsChanged = host.gameLayoutFingerprint !== layoutFingerprint;
             host.gameLayoutFingerprint = layoutFingerprint;
             host.gameLayouts = layouts;
-
         }
         let gameCssChanged = false;
-        if (typeof packet.gameCss === "string" && packet.gameCss.length > 0) {
+        let assetsRequest: GameAssetsRequest | null = null;
+        const rawCss: RawGameCssBundle | null = packet.gameCssRaw && typeof packet.gameCssRaw === "object" ? packet.gameCssRaw : null;
+        if (rawCss) {
+            const composed = composeGameCss(rawCss);
+            const pending = host.pendingGameAssetRequest as GameAssetsRequest | null;
+            const sameAsPending = !!pending && composed.missingAssets.length > 0 && pending.assets.join("|") === composed.missingAssets.join("|");
+            if (composed.missingAssets.length === 0 || sameAsPending) {
+                host.pendingGameAssetRequest = null;
+                if (composed.css) {
+                    gameCssChanged = ensureGameStylesFallback(doc, composed.css);
+                }
+            } else {
+                assetsRequest = { stylesheets: [], fonts: false, assets: composed.missingAssets.slice(), mode: "inline" };
+                host.pendingGameAssetRequest = assetsRequest;
+            }
+        } else if (typeof packet.gameCss === "string" && packet.gameCss.length > 0) {
             gameCssChanged = ensureGameStylesFallback(doc, packet.gameCss);
+        } else if (isAppWindowContext() && !hasNativeGameStyles(doc)) {
+            const fetched = fetchRawGameAssets(defaultAppWindowAssetsRequest());
+            if (fetched) {
+                const composed = composeGameCss(fetched);
+                if (composed.css) {
+                    gameCssChanged = ensureGameStylesFallback(doc, composed.css);
+                }
+            }
         }
 
-        applySkipIntroIfRequested(host, packet);
+        applyUiActions(host, packet);
+        const claimOverlayV1 = applyClaimOverlay((window as any).simcity, packet.claimOverlay);
 
         if (!host.escBound && doc.addEventListener) {
             host.escBound = true;
@@ -383,20 +437,64 @@ export default function applyPatch(rawPacket: string): string {
                 active.push(patches[i]);
             }
         }
+        // @summary Native-chrome patches stay registered regardless of phase so panels that the
+        // game constructs ahead of time (city HUD, ESC menu, hub layout) are patched frame 0.
+        const nativeItems: ScruiPatchDescriptor[] = [];
+        for (let i = 0; i < patches.length; i += 1) {
+            const candidate = patches[i];
+            if (!isNativeChromePatch(candidate)) {
+                continue;
+            }
+            nativeItems.push({
+                patchId: candidate.patchId,
+                ownerModId: candidate.ownerModId,
+                ownerGeneration: candidate.ownerGeneration,
+                view: candidate.view,
+                slot: candidate.slot || "menu.actions",
+                op: candidate.op || "append",
+                target: candidate.target,
+                priority: candidate.priority,
+                node: candidate.node,
+                emit: eventsForGeneration(candidate.ownerGeneration),
+            });
+        }
+        host.activeNativePatches = nativeItems;
 
         const reqReloadGen = typeof packet.reloadGen === "number" ? packet.reloadGen : 0;
         let needsReconcile = gameCssChanged || gameLayoutsChanged || host.revision !== packet.revision || host.lastPhase !== obs.phase || host.reloadGen !== reqReloadGen;
-        if (!needsReconcile && active.length > 0 && !doc.getElementById("simoder-patch-" + active[0].patchId)) {
+        const loadingStage = obs.loading ? obs.loading.stage : "";
+        const loadingProgress = obs.loading ? obs.loading.progress : null;
+        const loadingOwner = obs.loading && obs.loading.visible ? getLoadingStatusOwner() : null;
+        const loadingSlot = loadingOwner ? doc.getElementById("simoder-slot-loading-loading_status") : null;
+        if (host.lastLoadingStage !== loadingStage || host.lastLoadingProgress !== loadingProgress
+            || host.lastLoadingOwner !== loadingOwner
+            || (loadingOwner && (!loadingSlot || loadingSlot.parentNode !== loadingOwner))
+            || (obs.loading && host.lastLoadingLocale !== obs.locale)) {
+            needsReconcile = true;
+        }
+        let missingDomPatch = false;
+        for (let i = 0; i < active.length; i += 1) {
+            if (!isNativeChromePatch(active[i]) && active[i].op !== "modify_props") {
+                if (!doc.getElementById("simoder-patch-" + active[i].patchId)) {
+                    missingDomPatch = true;
+                }
+                break;
+            }
+        }
+        if (!needsReconcile && missingDomPatch) {
             needsReconcile = true;
         }
 
-        if (obs.phase !== "main.menu") {
-            removeVanillaHubButton(doc);
+        // Keep the region identity through `loading`: Simoder needs the active region while the
+        // engine opens the saved site-0 state (shared donor alias) for a city load.
+        if (shouldClearRegionContext(obs.phase)) {
             clearRegionTileButtons(doc);
             host.activeRegionContext = null;
         }
+        // Unclaimed custom-region boxes carry the local creatorId; keep Claim reachable.
+        installRegionMapClaimRouting((window as any).simcity);
         if (obs.phase !== "ingame.options") {
-            removeVanillaEscButton(doc);
+            restoreLivePatches(host, obs.phase);
         }
 
         if (needsReconcile) {
@@ -429,6 +527,9 @@ export default function applyPatch(rawPacket: string): string {
             releaseMountLayouts(host);
             closeCustomComboPortal(host, doc);
             host.activeModalClose = null;
+            const renderNativeChild = function (patchId: string, childNode: any, emitFn: any): HTMLElement {
+                return renderDeclarativeNode(host, doc, patchId, childNode, emitFn);
+            };
             const oldSlots = doc.querySelectorAll ? doc.querySelectorAll("[data-simoder-slot]") : [];
             for (let i = 0; i < oldSlots.length; i += 1) {
                 if (oldSlots[i].parentNode) {
@@ -441,15 +542,18 @@ export default function applyPatch(rawPacket: string): string {
             }
             for (let i = 0; i < active.length; i += 1) {
                 const p = active[i];
+                if (isNativeChromePatch(p)) {
+                    continue;
+                }
                 if (p.op === "modify_props") {
                     applyModifyProps(resolvePatchTarget(doc, p.target), p.node);
                     continue;
                 }
                 const emit = eventsForGeneration(p.ownerGeneration);
+                const slotName = p.slot || "menu.actions";
                 if (p.slot === "modal.overlay" && p.node && p.node.action) {
                     host.activeModalClose = { patchId: p.patchId, action: p.node.action, emit: emit };
                 }
-                const slotName = p.slot || "menu.actions";
                 const container = ensureSlotContainer(host, doc, obs.phase, slotName);
                 const wrapper = renderDeclarativeNode(host, doc, p.patchId, p.node, emit);
                 wrapper.id = "simoder-patch-" + p.patchId;
@@ -476,6 +580,10 @@ export default function applyPatch(rawPacket: string): string {
                 }
                 positionSlotContainer(host, doc, container, obs.phase, slotName);
             }
+            syncScruiPatches(host, doc, nativeItems, renderNativeChild, true, obs.phase, obs.activeViews);
+            renderLoadingStatus(host, doc, obs, loadingOwner, function () {
+                return ensureSlotContainer(host, doc, "loading", "loading.status");
+            });
             fitModalScrollPanels(host, doc);
             syncCustomLayouts(host, doc);
             if (typeof setTimeout === "function") {
@@ -486,6 +594,10 @@ export default function applyPatch(rawPacket: string): string {
             host.revision = packet.revision;
             host.reloadGen = reqReloadGen;
             host.lastPhase = obs.phase;
+            host.lastLoadingStage = loadingStage;
+            host.lastLoadingProgress = loadingProgress;
+            host.lastLoadingLocale = obs.locale;
+            host.lastLoadingOwner = loadingOwner;
             if (focusRestore && doc.querySelector) {
                 const restoredWrap = doc.querySelector("[data-simoder-target='" + focusRestore.target.replace(/'/g, "") + "']");
                 const restoredInp = restoredWrap && restoredWrap.querySelector ? (restoredWrap.querySelector("input") as HTMLInputElement | null) : null;
@@ -505,10 +617,10 @@ export default function applyPatch(rawPacket: string): string {
             restoreDrawerScroll();
         } else {
             const safePhase = obs.phase.replace(/[^a-zA-Z0-9_-]/g, "_");
-            const actionsSlot = doc.getElementById("simoder-slot-" + safePhase + "-menu_actions");
-            if (actionsSlot) {
-                positionSlotContainer(host, doc, actionsSlot, obs.phase, "menu.actions");
-            }
+            const renderNativeChild = function (patchId: string, childNode: any, emitFn: any): HTMLElement {
+                return renderDeclarativeNode(host, doc, patchId, childNode, emitFn);
+            };
+            syncScruiPatches(host, doc, host.activeNativePatches || [], renderNativeChild, false, obs.phase, obs.activeViews);
             const regionSlot = doc.getElementById("simoder-slot-" + safePhase + "-region_actions");
             if (regionSlot) {
                 positionSlotContainer(host, doc, regionSlot, obs.phase, "region.actions");
@@ -520,13 +632,27 @@ export default function applyPatch(rawPacket: string): string {
         }
 
         syncNativeModalControls(host);
+        const reportedContext = resolveReportedRegionContext(host, obs.phase, findLiveRegionContext);
+        if (reportedContext && (obs.phase === "main.menu" || obs.phase === "loading")) {
+            rememberRegionContext(reportedContext);
+        }
+        if (needsReconcile) { traceLoadingSurface(host, doc, loadingOwner, obs.loading); }
         return JSON.stringify({
             ok: true,
             observation: obs,
             events: host.events.splice(0, host.events.length),
+            engineEventsV1: drainEngineObservations(host),
+            claimOverlayV1: claimOverlayV1,
+            cityReadinessV1: observeCityReadiness(host, obs),
+            loadingWorkV1: obs.loading && obs.loading.work ? obs.loading.work : null,
+            loadingStageV1: obs.loading ? obs.loading.stage : null,
             consoleLogs: host.consoleLogs.splice(0, host.consoleLogs.length),
-            activeRegionId: (host.activeRegionContext && host.activeRegionContext.regionId) ? String(host.activeRegionContext.regionId) : null,
+            activeRegionId: (reportedContext && reportedContext.regionId) ? String(reportedContext.regionId) : null,
+            activeRegionTemplate: (reportedContext && reportedContext.templateName) ? String(reportedContext.templateName) : null,
+            activeCityUid: resolveActiveCityUid(reportedContext),
             needsGameCss: !hasNativeGameStyles(doc),
+            gameAssetsRequestV1: assetRequestFor(host, doc, assetsRequest),
+            limitsTelemetry: uiLimitsTelemetry(host),
         });
     } catch (err: any) {
         return JSON.stringify({ ok: false, error: String((err && err.message) || err) });

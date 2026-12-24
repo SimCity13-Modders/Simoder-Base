@@ -5,7 +5,7 @@ format = "simoder.authoring"
 id = "simoder.base"
 name = "Simoder Base"
 author = "Simoder contributors"
-version = "0.2.0-alpha"
+version = "0.4.0"
 description = "Project-authored base semantic services; readiness and authority owned by native host"
 
 [scripts]

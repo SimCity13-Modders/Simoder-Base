@@ -20,7 +20,14 @@ local panel = UiKit.Panel({
 
 ## 2. TSX / JSX Usage (`ui/jsx-runtime.js` + `ui/jsx-runtime.d.ts`)
 
-Every `UiKit` primitive resolves directly to a genuine SimCity `.layout` / `window.scrui` control from `SimCityData` (`StandardButton`, `ConfirmButton`, `DangerButton`, `PlayButton`, `CloseButton`, `InfoButton`, `Dropdown` / `SettingsDropdown.js`, `Slider` / `SettingsSlider.js`, `Checkbox` / `SettingsCheckbox.js`, `TextInput`, `ProgressBar`, `PaletteTab`, `HorizontalTab`, `TreeFolder`, `TreeItem`). Custom HTML/CSS imitations are forbidden; missing native sources fail closed with a clear diagnostic.
+`ui/jsx-runtime.js` and `ui/jsx-runtime.d.ts` are Simoder-Base's JSX runtime for declarative
+`UiNode` trees (import specifier `simoder-base/ui/jsx-runtime`). Base's UI sources and any consumer
+that renders through a UI API object (`register`/`update`, see §7) can use them. In Simoder 0.4 a
+Luau mod receives the Luau `UiKit` as `api.ui.kit`; JavaScript/TypeScript mods receive Simoder's
+`simoder` global and do not receive a `base` global or `api` table. The repository's TSX Mods UI
+source (`ui/src/mods-ui/ModsUiApp.tsx`) is not currently built into the packaged bundle.
+
+Every `UiKit` primitive resolves directly to a genuine SimCity `.layout` / `window.scrui` control from `SimCityData` (`StandardButton`, `MenuButton`, `ConfirmButton`, `DangerButton`, `PlayButton`, `CloseButton`, `InfoButton`, `Dropdown` / `SettingsDropdown.js`, `Slider` / `SettingsSlider.js`, `Checkbox` / `SettingsCheckbox.js`, `TextInput`, `ProgressBar`, `PaletteTab`, `HorizontalTab`, `TreeFolder`, `TreeItem`). Custom HTML/CSS imitations are forbidden; missing native sources fail closed with a clear diagnostic.
 
 An original game button can be reused with per-instance sizing and a native-control anchor:
 
@@ -36,7 +43,7 @@ import { Button, GameUi } from "simoder-base/ui/jsx-runtime";
 />
 ```
 
-The anchor uses the game's control identity and measures the current localized text. The sizing override applies only to this control through `scrui`, retaining the source layout and its game-owned resources. `height` is an integer from 1 through 128 logical pixels; `uniform` preserves the original button proportions. A minimum visible text size of 10 logical pixels keeps the original text style readable on very small buttons. The current anchor contract supports `after` and `center`, with a gap of 0 through 256 logical pixels. If the button does not fit to the right, it moves to a neighboring row. Missing native sources are reported rather than replaced with an imitation.
+The anchor uses the game's control identity and measures the current localized text. The sizing override applies only to this control through `scrui`, retaining the source layout and its game-owned resources. `height` is an integer from 1 through 128 logical pixels; `uniform` preserves the original button proportions. A minimum visible text size of 10 logical pixels keeps the original text style readable on very small buttons. The current anchor contract supports `after` and `center`, with a gap of 0 through the host-configurable `ui.anchorGap` budget (default 256 logical pixels; see [LIMITS.md](LIMITS.md)). If the button does not fit to the right, it moves to a neighboring row. Missing native sources are reported rather than replaced with an imitation.
 
 For tabs, `source` instantiates the original horizontal tab control for each entry:
 
@@ -115,7 +122,7 @@ export function MyModsDialog() {
 
 ## 4. EAWebKit-2011-Safe Tailwind Utility Subset
 
-All utility class names match `[A-Za-z0-9_-]` (validated by `simoder-mods` up to 256 bytes per node):
+All utility class names match `[A-Za-z0-9_-]` (validated by the host and Base up to the configured `ui.classNameLength` budget, default 256 bytes per node; see [LIMITS.md](LIMITS.md)):
 
 - **Display & alignment**: `block`, `inline-block`, `hidden`, `text-left`, `text-center`, `text-right`
 - **Typography**: `font-bold`, `font-normal`, `uppercase`, `text-xs` (`11px`), `text-sm` (`12px`), `text-base` (`14px`), `truncate`
@@ -152,7 +159,7 @@ Any mod can also compose arbitrary round or square icon buttons (`close`, `minim
 
 ### Native resource availability
 
-The versioned Base bundle declares the shared native control catalog. Standard widgets use semantic source IDs. Explicit game layout and control IDs remain supported. A native control that cannot mount reports its source and the failure. The game settings slider requires a verified settings handler, so standalone mounts currently report it as unavailable.
+The UI runtime declares the shared native control catalog as `GameUi` in `ui/jsx-runtime.js`. Standard widgets use those semantic source IDs. Explicit game layout and control IDs remain supported. A native control that cannot mount reports its source and the failure. The game settings slider requires a verified settings handler, so standalone mounts currently report it as unavailable.
 
 ### Custom counter badge
 
@@ -160,7 +167,28 @@ The versioned Base bundle declares the shared native control catalog. Standard w
 
 ## 7. Reactive `mountView`, Closures & Game HUD Views (`Window`, `HudDock`, `ToolbarButton`, `Tooltip`, `Icon`)
 
-TSX/JS mods can bind direct closures (`onClick`, `onChange`, `onCapture`, `onClose`, `onTabChange`) and reactive `ctx.state(...)` cells via `mountView(base.ui, descriptor, renderFn)` without manual `actionMap` tables. New `ingame.hud` primitives (`Window`, `HudDock`, `ToolbarButton`, `Tooltip`, `Icon`, `CloseButton`) and `Views` / `Slots` constants are exported from `simoder-base/ui/jsx-runtime`.
+`mountView(uiApi, descriptor, renderFn)` binds direct closures (`onClick`, `onChange`, `onCapture`,
+`onClose`, `onTabChange`) and reactive `ctx.state(...)` cells to a UI API object exposing
+`register(descriptor, handler)` and `update(patchId, node)` — the same shape as the per-mod `api.ui`
+service produced by Base's `ui-manager.forMod`. The `ingame.hud` primitives (`Window`, `HudDock`,
+`ToolbarButton`, `Tooltip`, `Icon`, `CloseButton`) and `Views` / `Slots` constants are exported from
+`simoder-base/ui/jsx-runtime`.
+
+There is no `base.ui` binding in Simoder 0.4: the host builds the per-mod `api` table, Base supplies
+the `ui-manager` service behind `api.ui`, and JavaScript/TypeScript mods receive Simoder's `simoder`
+global rather than `base` or `api`.
+
+### Standalone window sessions
+
+`api.windows.session(spec, handler)` binds the same window specification and optional event
+handler as `api.windows.open`. It returns a frozen handle with `show()`, `close()`, `toggle()`
+and `restore()`. Call `restore()` during enable to reopen a previously open window on reload.
+Repeated `show()` calls preserve the current window until it closes. Use `api.windows.open`
+directly to update an existing specification.
+
+The optional boolean `inspection` defaults to false. Only a window hosting a bundled Inspector
+workspace should request it. This requests access to the engine transport. The host still
+checks the owning mod, Dev UI approval and pinned bundle before granting a session.
 
 ### Standalone windows with an in-content frame
 
@@ -174,7 +202,7 @@ Frame actions apply only to their owning window. Other actions still go to the w
 
 ## 8. Localization (`locs/*.toon`)
 
-Store per-locale `.toon` dictionaries under `locs/<tag>.toon` (for example `locs/en.toon`, `locs/pl.toon`) and resolve keys via `i18n.t(key, params?)` using the BCP-47 fallback chain (`game_locale -> primary_language -> author_fallbacks -> mod_default -> key`).
+Store per-locale `.toon` dictionaries under `locs/<tag>.toon` (for example `locs/en.toon`, `locs/pl.toon`) and resolve keys via `i18n.t(key, params?)` using the runtime's BCP-47 lookup chain (`game_locale`, its primary language, the mod's `defaultFallback`, that fallback's primary language, then the key itself).
 
 ## 9. Scalable `UiKit.Custom.*` / `Custom.*` Suite & Launcher Chrome
 
@@ -190,7 +218,8 @@ Store per-locale `.toon` dictionaries under `locs/<tag>.toon` (for example `locs
 
 ## 10. Cross-Mod Discovery (`api.interfaces.isInstalled` / `isEnabled`) & `Simoder UI Gallery`
 
-Mods can query whether another mod is installed or enabled without accessing privileged mod-management APIs:
+`api.interfaces` is Base's per-mod `mod-interfaces` object. Mods can query whether another mod is
+installed or enabled without accessing privileged mod-management APIs:
 
 ```luau
 if api.interfaces.isInstalled("simoder.ui_gallery") then
@@ -201,3 +230,7 @@ end
 ```
 
 `Simoder-Base` uses this mechanism to lazily register all built-in Vanilla `UiKit` and `UiKit.Custom` component pages into `Simoder UI Gallery` only when `simoder.ui_gallery` is installed.
+
+For JavaScript/TypeScript callers, Simoder resolves a Base-exported interface through the
+top-level `mod-interfaces.get(targetModId, name, minVersion)` contract documented in
+[SERVICES.md](SERVICES.md).

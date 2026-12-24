@@ -4,8 +4,52 @@
  * Strict ES5 runtime compatibility (no WeakMap/Set/Array.from).
  */
 
-import { animateCloneScale } from "../anchors/vanilla-clone";
 import { playNativeSound, playSoundById } from "../scrui-adapter";
+
+function applyHoverScale(el: any, s: number): void {
+    if (!el || !el.style) {
+        return;
+    }
+    const tf = Math.abs(s - 1) < 0.002 ? "" : "scale(" + s.toFixed(3) + ")";
+    el.style.webkitTransform = tf;
+    el.style.WebkitTransform = tf;
+    el.style.transform = tf;
+    el.style.zIndex = s > 1.002 ? "5" : (el.__simoderBaseZIndex || "auto");
+    el.__simoderCurScale = s;
+}
+
+function animateCloneScale(el: any, targetScale: number, durationMs: number): void {
+    if (!el) {
+        return;
+    }
+    if (el.__simoderScaleTimer && typeof clearInterval === "function") {
+        clearInterval(el.__simoderScaleTimer);
+        el.__simoderScaleTimer = null;
+    }
+    const startScale = typeof el.__simoderCurScale === "number" ? el.__simoderCurScale : 1;
+    if (Math.abs(targetScale - startScale) < 0.001 || typeof setInterval !== "function" || durationMs <= 16) {
+        applyHoverScale(el, targetScale);
+        return;
+    }
+    const startTime = Date.now();
+    el.__simoderScaleTimer = setInterval(function () {
+        if (!el.parentNode) {
+            if (el.__simoderScaleTimer && typeof clearInterval === "function") {
+                clearInterval(el.__simoderScaleTimer);
+                el.__simoderScaleTimer = null;
+            }
+            return;
+        }
+        const elapsed = Date.now() - startTime;
+        const t = Math.min(1, Math.max(0, elapsed / durationMs));
+        const eased = 1 - (1 - t) * (1 - t);
+        applyHoverScale(el, startScale + (targetScale - startScale) * eased);
+        if (t >= 1 && el.__simoderScaleTimer && typeof clearInterval === "function") {
+            clearInterval(el.__simoderScaleTimer);
+            el.__simoderScaleTimer = null;
+        }
+    }, 16);
+}
 
 export type GameDrawableKind = "css" | "nine_slice" | "image";
 

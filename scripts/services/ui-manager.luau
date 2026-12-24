@@ -4,6 +4,7 @@
 -- replace_slot conflict detection, owner generation revocation, and safe event routing.
 
 local UiKit = require("../lib/ui-kit")
+local Budgets = require("../lib/budgets")
 
 local exports = {}
 
@@ -13,6 +14,8 @@ local VALID_OPS = {
     insert_before = true,
     insert_after = true,
     replace_slot = true,
+    replace = true,
+    remove = true,
     modify_props = true,
 }
 
@@ -102,11 +105,24 @@ local FORBIDDEN_KEYS = {
     onClick = true,
 }
 
-local MAX_NODE_DEPTH = 32
-local MAX_NODES_PER_PATCH = 2048
-local MAX_TEXT_LEN = 4096
-local MAX_CLASS_NAME_LEN = 256
-local MAX_SELECT_OPTIONS = 128
+local LIST_NODE_KEYS = { "rows", "items", "slides", "toolbar", "tabs" }
+local COLLECTION_ERRORS = {
+    expandedIds = "UI_TOO_MANY_EXPANDED_IDS",
+    layoutRefs = "UI_TOO_MANY_LAYOUT_REFS",
+    columns = "UI_TOO_MANY_COLUMNS",
+    cells = "UI_TOO_MANY_CELLS",
+    rows = "UI_TOO_MANY_ROWS",
+    items = "UI_TOO_MANY_ITEMS",
+    slides = "UI_TOO_MANY_SLIDES",
+    toolbar = "UI_TOO_MANY_TOOLBAR",
+    tabs = "UI_TOO_MANY_TABS",
+}
+
+--[[ @summary Record one over-budget UI rejection and raise its bounded diagnostic code. @param budgets Resolved budget owner. @param key Budget key. @param code Error code. ]]
+local function reject(budgets, key, code)
+    budgets.recordViolation(key)
+    error(code, 0)
+end
 
 local function sanitizeOptionalInt(value, fieldName)
     if value == nil then
@@ -138,42 +154,45 @@ local function sanitizeOptionalBool(value, fieldName)
     return value
 end
 
-local function sanitizeOptionalClassName(value)
-    if value == nil then
-        return nil
+local function sanitizeNode(node, depth, counter, limits, budgets)
+    --[[ @summary Validate one text-like field and record over-budget length rejections. ]]
+    local function sanitizeOptionalText(value, fieldName)
+        if value == nil then
+            return nil
+        end
+        if type(value) ~= "string" then
+            error("UI_INVALID_TEXT_" .. string.upper(fieldName), 0)
+        end
+        if #value > limits.textLength then
+            reject(budgets, "ui.textLength", "UI_INVALID_TEXT_" .. string.upper(fieldName))
+        end
+        return value
     end
-    if type(value) ~= "string" or #value > MAX_CLASS_NAME_LEN or string.find(value, "[^%w _%-]") ~= nil then
-        error("UI_INVALID_CLASS_NAME", 0)
+    --[[ @summary Validate the CSS class allowlist and record over-budget length rejections. ]]
+    local function sanitizeOptionalClassName(value)
+        if value == nil then
+            return nil
+        end
+        if type(value) ~= "string" then
+            error("UI_INVALID_CLASS_NAME", 0)
+        end
+        if #value > limits.classNameLength then
+            reject(budgets, "ui.classNameLength", "UI_INVALID_CLASS_NAME")
+        end
+        if string.find(value, "[^%w _%-]") ~= nil then
+            error("UI_INVALID_CLASS_NAME", 0)
+        end
+        return value
     end
-    return value
-end
-
-local function assertNonEmptyString(value, errCode)
-    if type(value) ~= "string" or #value == 0 or #value > 128 then
-        error(errCode, 0)
-    end
-end
-
-local function sanitizeOptionalText(value, fieldName)
-    if value == nil then
-        return nil
-    end
-    if type(value) ~= "string" or #value > MAX_TEXT_LEN then
-        error("UI_INVALID_TEXT_" .. string.upper(fieldName), 0)
-    end
-    return value
-end
-
-local function sanitizeNode(node, depth, counter)
     if type(node) ~= "table" then
         error("UI_INVALID_NODE", 0)
     end
-    if depth > MAX_NODE_DEPTH then
-        error("UI_NODE_DEPTH_EXCEEDED", 0)
+    if depth > limits.nodeDepth then
+        reject(budgets, "ui.nodeDepth", "UI_NODE_DEPTH_EXCEEDED")
     end
     counter.count += 1
-    if counter.count > MAX_NODES_PER_PATCH then
-        error("UI_NODE_COUNT_EXCEEDED", 0)
+    if counter.count > limits.nodesPerPatch then
+        reject(budgets, "ui.nodesPerPatch", "UI_NODE_COUNT_EXCEEDED")
     end
     for k, _ in node do
         if FORBIDDEN_KEYS[k] then
@@ -254,8 +273,11 @@ local function sanitizeNode(node, depth, counter)
         if type(anchor) ~= "table" or type(anchor.target) ~= "number" or anchor.target <= 0
             or anchor.target ~= math.floor(anchor.target) or anchor.placement ~= "after"
             or anchor.align ~= "center" or type(anchor.gap) ~= "number"
-            or anchor.gap < 0 or anchor.gap > 256 or anchor.gap ~= math.floor(anchor.gap) then
+            or anchor.gap < 0 or anchor.gap ~= math.floor(anchor.gap) then
             error("UI_INVALID_ANCHOR", 0)
+        end
+        if anchor.gap > limits.anchorGap then
+            reject(budgets, "ui.anchorGap", "UI_INVALID_ANCHOR")
         end
         clean.anchor = { target = anchor.target, placement = anchor.placement, gap = anchor.gap, align = anchor.align }
     end
@@ -266,21 +288,31 @@ local function sanitizeNode(node, depth, counter)
         local cleanStyle = {}
         local styleCount = 0
         for sk, sv in pairs(node.style) do
-            if type(sk) == "string" and #sk >= 1 and #sk <= 64 and string.match(sk, "^[A-Za-z][A-Za-z0-9%-]*$") ~= nil and sv ~= nil then
-                local strVal = type(sv) == "number" and (tostring(sv) .. "px") or tostring(sv)
-                if #strVal > 0 and #strVal <= 128 and string.find(strVal, "[;{}<>]") == nil then
+            local validKey = type(sk) == "string" and #sk >= 1 and #sk <= limits.styleKeyLength
+                and string.match(sk, "^[A-Za-z][A-Za-z0-9%-]*$") ~= nil
+            local strVal = nil
+            local validValue = false
+            if validKey and sv ~= nil then
+                strVal = type(sv) == "number" and (tostring(sv) .. "px") or tostring(sv)
+                if #strVal > 0 and #strVal <= limits.styleValueLength and string.find(strVal, "[;{}<>]") == nil then
                     local lower = string.lower(strVal)
-                    if not string.find(lower, "url(", 1, true)
+                    validValue = not string.find(lower, "url(", 1, true)
                         and not string.find(lower, "expression(", 1, true)
                         and not string.find(lower, "javascript:", 1, true)
-                        and not string.find(lower, "@import", 1, true) then
-                        styleCount += 1
-                        if styleCount <= 32 then
-                            cleanStyle[sk] = strVal
-                        end
-                    end
+                        and not string.find(lower, "@import", 1, true)
                 end
             end
+            if validValue then
+                styleCount += 1
+                if styleCount <= limits.styleEntries then
+                    cleanStyle[sk] = strVal
+                end
+            else
+                budgets.recordDrop("ui.styleInvalid")
+            end
+        end
+        if styleCount > limits.styleEntries then
+            reject(budgets, "ui.styleEntries", "UI_TOO_MANY_STYLE_ENTRIES")
         end
         if styleCount > 0 then
             clean.style = cleanStyle
@@ -303,8 +335,8 @@ local function sanitizeNode(node, depth, counter)
             error("UI_INVALID_OPTIONS", 0)
         end
         for i, opt in ipairs(node.options) do
-            if i > MAX_SELECT_OPTIONS then
-                error("UI_TOO_MANY_OPTIONS", 0)
+            if i > limits.selectOptions then
+                reject(budgets, "ui.selectOptions", "UI_TOO_MANY_OPTIONS")
             end
             if type(opt) ~= "table" then
                 error("UI_INVALID_OPTION", 0)
@@ -330,8 +362,11 @@ local function sanitizeNode(node, depth, counter)
         if drKind ~= "css" and drKind ~= "nine_slice" and drKind ~= "image" then
             error("UI_INVALID_DRAWABLE_KIND", 0)
         end
-        if type(node.drawable.states) ~= "table" or #node.drawable.states == 0 or #node.drawable.states > 8 then
+        if type(node.drawable.states) ~= "table" or #node.drawable.states == 0 then
             error("UI_INVALID_DRAWABLE_STATES", 0)
+        end
+        if #node.drawable.states > limits.drawableStates then
+            reject(budgets, "ui.drawableStates", "UI_INVALID_DRAWABLE_STATES")
         end
         local cleanStates = {}
         for i, st in ipairs(node.drawable.states) do
@@ -348,7 +383,7 @@ local function sanitizeNode(node, depth, counter)
             error("UI_INVALID_CHILDREN", 0)
         end
         for i, child in ipairs(node.children) do
-            clean.children[i] = sanitizeNode(child, depth + 1, counter)
+            clean.children[i] = sanitizeNode(child, depth + 1, counter, limits, budgets)
         end
     end
     if type(node.appearance) == "table" then
@@ -360,10 +395,12 @@ local function sanitizeNode(node, depth, counter)
     for _, listKey in ipairs({ "expandedIds", "layoutRefs" }) do
         if type(node[listKey]) == "table" then
             local arr = {}
+            local limit = listKey == "expandedIds" and limits.expandedIds or limits.layoutRefs
             for i, v in ipairs(node[listKey]) do
-                if i <= 256 and v ~= nil then
-                    arr[i] = resolveCanonicalLayoutRef(sanitizeOptionalText(tostring(v), listKey))
+                if i > limit then
+                    reject(budgets, "ui." .. listKey, COLLECTION_ERRORS[listKey])
                 end
+                arr[i] = resolveCanonicalLayoutRef(sanitizeOptionalText(tostring(v), listKey))
             end
             clean[listKey] = arr
         end
@@ -371,7 +408,10 @@ local function sanitizeNode(node, depth, counter)
     if type(node.columns) == "table" then
         local cols = {}
         for i, col in ipairs(node.columns) do
-            if i <= 64 and type(col) == "table" then
+            if i > limits.columns then
+                reject(budgets, "ui.columns", COLLECTION_ERRORS.columns)
+            end
+            if type(col) == "table" then
                 cols[i] = {
                     key = sanitizeOptionalText(col.key, "col_key"),
                     label = sanitizeOptionalText(col.label, "col_label"),
@@ -379,8 +419,10 @@ local function sanitizeNode(node, depth, counter)
                     width = type(col.width) == "number" and sanitizeOptionalInt(col.width, "col_width")
                         or sanitizeOptionalText(col.width, "col_width"),
                 }
-            elseif i <= 64 and type(col) == "string" then
+            elseif type(col) == "string" then
                 cols[i] = sanitizeOptionalText(col, "col_label")
+            else
+                budgets.recordDrop("ui.columnsInvalid")
             end
         end
         clean.columns = cols
@@ -388,32 +430,34 @@ local function sanitizeNode(node, depth, counter)
     if type(node.cells) == "table" then
         local cells = {}
         for i, cell in ipairs(node.cells) do
-            if i <= 64 then
-                if type(cell) == "table" and cell.kind ~= nil then
-                    cells[i] = sanitizeNode(cell, depth + 1, counter)
-                elseif cell ~= nil then
-                    cells[i] = sanitizeOptionalText(tostring(cell), "cell_text")
-                end
+            if i > limits.cells then
+                reject(budgets, "ui.cells", COLLECTION_ERRORS.cells)
+            end
+            if type(cell) == "table" and cell.kind ~= nil then
+                cells[i] = sanitizeNode(cell, depth + 1, counter, limits, budgets)
+            elseif cell ~= nil then
+                cells[i] = sanitizeOptionalText(tostring(cell), "cell_text")
             end
         end
         clean.cells = cells
     end
-    for _, nodeListKey in ipairs({ "rows", "items", "slides", "toolbar", "tabs" }) do
+    for _, nodeListKey in ipairs(LIST_NODE_KEYS) do
         if type(node[nodeListKey]) == "table" then
             local arr = {}
             for i, item in ipairs(node[nodeListKey]) do
-                if i <= 256 then
-                    arr[i] = sanitizeNode(item, depth + 1, counter)
+                if i > limits.listItems then
+                    reject(budgets, "ui.listItems", COLLECTION_ERRORS[nodeListKey])
                 end
+                arr[i] = sanitizeNode(item, depth + 1, counter, limits, budgets)
             end
             clean[nodeListKey] = arr
         end
     end
     if type(node.appBar) == "table" then
-        clean.appBar = sanitizeNode(node.appBar, depth + 1, counter)
+        clean.appBar = sanitizeNode(node.appBar, depth + 1, counter, limits, budgets)
     end
     if type(node.windowControls) == "table" then
-        clean.windowControls = sanitizeNode(node.windowControls, depth + 1, counter)
+        clean.windowControls = sanitizeNode(node.windowControls, depth + 1, counter, limits, budgets)
     end
     local autoRefs = {}
     if kind == "modal" or kind == "window" then
@@ -468,7 +512,12 @@ local function namespacedId(ownerModId, patchId)
     return prefix .. patchId
 end
 
-exports.create = function(host, registry)
+exports.create = function(host, registry, budgets)
+    local resolved = budgets
+    if type(resolved) ~= "table" or type(resolved.ui) ~= "table" then
+        resolved = Budgets.create(host)
+    end
+    local limits = resolved.ui
     local hostUi = (type(host) == "table" and type(host.ui) == "table") and host.ui or nil
     local stopped = false
     local revision = 0
@@ -544,6 +593,17 @@ exports.create = function(host, registry)
         return revision
     end
 
+    --[[ @summary Require a non-empty identifier within the configured byte budget. @param value Candidate string. @param errCode Stable error code. ]]
+    local function assertNonEmptyString(value, errCode)
+        if type(value) ~= "string" or #value == 0 then
+            error(errCode, 0)
+        end
+        if #value > limits.idLength then
+            resolved.recordViolation("ui.idLength")
+            error(errCode, 0)
+        end
+    end
+
     local function registerPatch(descriptor, handlerFn)
         ensureRunning()
         if type(descriptor) ~= "table" then
@@ -583,7 +643,9 @@ exports.create = function(host, registry)
             error("UI_PATCH_ID_COLLISION:" .. fullId, 0)
         end
 
-        local cleanNode = sanitizeNode(descriptor.node, 0, { count = 0 })
+        local cleanNode = if op == "remove" and descriptor.node == nil
+            then { kind = "panel", id = "remove_placeholder" }
+            else sanitizeNode(descriptor.node, 0, { count = 0 }, limits, resolved)
         patches[fullId] = {
             patchId = fullId,
             ownerModId = descriptor.ownerModId,
@@ -617,7 +679,7 @@ exports.create = function(host, registry)
         if existing.ownerModId ~= ownerModId or existing.ownerGeneration ~= ownerGeneration then
             error("UI_UNAUTHORIZED_PATCH_UPDATE:" .. fullId, 0)
         end
-        existing.node = sanitizeNode(node, 0, { count = 0 })
+        existing.node = sanitizeNode(node, 0, { count = 0 }, limits, resolved)
         if priority ~= nil then
             if type(priority) ~= "number" or math.floor(priority) ~= priority then
                 error("UI_INVALID_PRIORITY", 0)
@@ -746,7 +808,7 @@ exports.create = function(host, registry)
                     patchId = desc.patchId or desc.id,
                     ownerModId = ownerModId,
                     ownerGeneration = ownerGeneration,
-                    view = desc.view,
+                    view = desc.view or (desc.target and "*" or nil),
                     slot = desc.slot or "menu.actions",
                     op = desc.op or "append",
                     target = desc.target,
@@ -830,6 +892,10 @@ exports.create = function(host, registry)
         flush = flush,
         pollAndDispatch = pollAndDispatch,
         forMod = forMod,
+        --[[ @summary Return the resolved UI budgets for diagnostics. ]]
+        limits = function() return limits end,
+        --[[ @summary Return configuration, rejection and drop telemetry. ]]
+        telemetry = function() return resolved.report() end,
         stop = stop,
     })
 
@@ -840,8 +906,12 @@ exports.create = function(host, registry)
     return manager
 end
 
-exports.sanitizeNode = function(node)
-    return sanitizeNode(node, 1, { count = 0 })
+exports.sanitizeNode = function(node, budgets)
+    local resolved = budgets
+    if type(resolved) ~= "table" or type(resolved.ui) ~= "table" then
+        resolved = Budgets.create(nil)
+    end
+    return sanitizeNode(node, 1, { count = 0 }, resolved.ui, resolved)
 end
 
 return exports

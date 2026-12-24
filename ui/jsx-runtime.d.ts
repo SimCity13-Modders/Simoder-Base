@@ -200,6 +200,7 @@ export declare const GameUi: Readonly<{
     Launcher: Readonly<{ ViewUpdates: 242330041; CloseButton: "0xC3969E96#245250668"; MinimizeButton: "0xC3969E96#245250678" }>;
     Common: Readonly<{
         StandardButton: "0x17A4BA99#241725112";
+        MenuButton: "Layouts/GlobalUI2.js#212665064";
         ConfirmButton: "0x0BDF6A39#250014816";
         DangerButton: "0x0BDF6A39#250014817";
         CloseButton: "Layouts/GlobalUI/CloseButton.js#240419369";
@@ -442,6 +443,7 @@ export declare function Notice(props: PanelProps): UiNode;
 export declare function Row(props: { id?: string; tone?: UiTone | string; className?: string; children?: UiChildren }): UiNode;
 export declare function Button(props: ButtonProps): UiNode;
 export declare function StandardButton(props: ButtonProps): UiNode;
+export declare function MenuButton(props: ButtonProps): UiNode;
 export declare function ConfirmButton(props: ButtonProps): UiNode;
 export declare function PrimaryButton(props: ButtonProps): UiNode;
 export declare function WarningButton(props: ButtonProps): UiNode;

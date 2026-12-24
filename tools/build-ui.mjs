@@ -1,12 +1,39 @@
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { build } from "file:///C:/Projects/SimCity/Simoder-DevTools-Authoring/tools/scripts/typescript/build.mjs";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const BASE_DIR = fs.realpathSync(path.resolve(THIS_DIR, ".."));
 const ENTRY = "ui/src/applicator/index.ts";
 const OUTPUT = path.join(BASE_DIR, "ui", "applicator.js");
+const AUTHORING_ROOT_ENV = "SIMODER_AUTHORING_ROOT";
+
+/** @summary Resolve the pinned TypeScript build entry from the configured authoring checkout root. */
+function resolveBuildEntry() {
+    const rootValue = process.env[AUTHORING_ROOT_ENV];
+    if (typeof rootValue !== "string" || rootValue.trim().length === 0) {
+        throw new Error(
+            `[build-ui] ${AUTHORING_ROOT_ENV} is not set; point it at the Simoder-DevTools-Authoring checkout root that owns tools/scripts/typescript/build.mjs`,
+        );
+    }
+    const root = path.resolve(rootValue.trim());
+    if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
+        throw new Error(`[build-ui] ${AUTHORING_ROOT_ENV} is not a directory: ${root}`);
+    }
+    const entry = path.resolve(root, "tools", "scripts", "typescript", "build.mjs");
+    const relative = path.relative(root, entry);
+    if (relative.startsWith("..") || path.isAbsolute(relative)) {
+        throw new Error(`[build-ui] Resolved build entry escapes ${AUTHORING_ROOT_ENV}: ${entry}`);
+    }
+    if (!fs.existsSync(entry) || !fs.statSync(entry).isFile()) {
+        throw new Error(
+            `[build-ui] TypeScript build entry not found at ${entry}; ${AUTHORING_ROOT_ENV} must point at the Simoder-DevTools-Authoring checkout root`,
+        );
+    }
+    return entry;
+}
+
+const { build } = await import(pathToFileURL(resolveBuildEntry()).href);
 
 function validateEaWebKitCss(cssPath) {
     const css = fs.readFileSync(cssPath, "utf8");

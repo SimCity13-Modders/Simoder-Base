@@ -493,6 +493,31 @@ export const CompactPlayButton = () => (
             },
         },
     },
+    {
+        id = "menu_button",
+        origin = "vanilla",
+        path = { "Vanilla (scrui)", "Buttons" },
+        title = "MenuButton",
+        summary = "In-game Options / ESC menu action button (`200x30`) deserialized directly from `Layouts/GlobalUI2.js#212665064`.",
+        sourceRef = "Layouts/GlobalUI2.js#212665064",
+        props = {
+            { name = "label", type = "string", default = "nil", required = false, description = "Centered caption rendered inside the native `cText` label child." },
+            { name = "action", type = "string", default = "nil", required = false, description = "Action identifier dispatched on click." },
+            { name = "badge", type = "string", default = "nil", required = false, description = "Optional counter badge." },
+            { name = "disabled", type = "boolean", default = "false", required = false, description = "Disables interaction." },
+        },
+        playground = {
+            initialState = { label = "Mods", disabled = false },
+            controls = {
+                { key = "label", label = "Label", kind = "input" },
+                { key = "disabled", label = "Disabled", kind = "checkbox" },
+            },
+            render = function(s, kit)
+                return kit.MenuButton({ id = "pg_menu_btn", label = s.label, disabled = s.disabled == true, action = "demo_menu_click" })
+            end,
+        },
+        examples = {},
+    },
 }
 
 return table.freeze(PAGES)

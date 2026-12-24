@@ -1,6 +1,6 @@
 # Contributor Covenant Code of Conduct — v2.1
 
-English | [简体中文](./CODE_OF_CONDUCT.zh-CN.md)
+English
 
 ## Our Pledge
 

@@ -3,7 +3,7 @@
  * without overlapping the green progress bar.
  */
 
-import { isSimoderNode } from "./vanilla-clone";
+import { isSimoderNode } from "../scrui-utils";
 
 export function positionLauncherSlot(doc: Document, container: HTMLElement): void {
     if (!doc.getElementsByTagName || !container.style) {

@@ -7,20 +7,29 @@ local exports = {}
 exports.create = function(host)
     local hostMods = (type(host) == "table" and type(host.mods) == "table") and host.mods or nil
     local stopped = false
-    local exported = {} -- [modId] = { ownerGeneration, methods }
+    local exported = {} -- [modId] = { ownerGeneration, methods, name, version }
     local waiters = {} -- array of { callerModId, callerName, callerGeneration, targetModId, cb }
     local revokeListeners = {} -- array of { callerModId, cb }
     local callers = {}
     local preparing = nil
+    -- The host bridge does not forward the JS/TS caller's mod identity yet, so external
+    -- interface calls receive a reserved caller descriptor that cannot collide with a real
+    -- mod ID (mod IDs are namespaced, the reserved ID has no namespace separator).
+    local externalCallerInfo = table.freeze({
+        modId = "external",
+        modName = "external",
+        generation = 0,
+    })
 
     local function ensureRunning()
         if stopped then error("MOD_INTERFACES_STOPPED", 0) end
     end
 
-    local function buildProxy(targetModId, callerModId, callerName, callerGeneration)
-        local entry = exported[targetModId]
+    local function buildProxy(targetModId, callerModId, callerName, callerGeneration, resolvedEntry)
+        local entry = resolvedEntry or exported[targetModId]
         if not entry then return nil end
-        local callerInfo = table.freeze({
+        local external = callerModId == nil
+        local callerInfo = external and externalCallerInfo or table.freeze({
             modId = callerModId,
             modName = callerName,
             generation = callerGeneration,
@@ -32,7 +41,7 @@ exports.create = function(host)
                 proxy[k] = function(...)
                     if preparing then error("INTERFACE_RELOAD_IN_PROGRESS", 0) end
                     if stopped or exported[targetModId] ~= entry
-                        or callers[callerModId] ~= callerGeneration then
+                        or (not external and callers[callerModId] ~= callerGeneration) then
                         error("INTERFACE_GENERATION_RETIRED", 0)
                     end
                     local args = table.pack(...)
@@ -63,7 +72,6 @@ exports.create = function(host)
 
     local function revokeMod(modId)
         callers[modId] = nil
-        local hadExport = exported[modId] ~= nil
         exported[modId] = nil
 
         local nextWaiters = {}
@@ -82,10 +90,8 @@ exports.create = function(host)
         end
         revokeListeners = nextListeners
 
-        if hadExport or type(modId) == "string" then
-            for _, l in ipairs(revokeListeners) do
-                pcall(l.cb, modId)
-            end
+        for _, l in ipairs(revokeListeners) do
+            pcall(l.cb, modId)
         end
     end
 
@@ -135,10 +141,33 @@ exports.create = function(host)
         end
 
         return table.freeze({
-            export = function(methods)
+            export = function(methods, options)
                 ensureCurrent()
                 if type(methods) ~= "table" then
                     error("INTERFACE_EXPORT_TABLE_REQUIRED", 0)
+                end
+                -- Optional metadata names and versions the single exported method table for the
+                -- host's `get(targetModId, name, minVersion)` contract. Legacy `export(methods)`
+                -- stays unnamed at version 1 and remains addressable by any requested name.
+                local name, version = nil, 1
+                if options ~= nil then
+                    if type(options) ~= "table" then
+                        error("INTERFACE_EXPORT_OPTIONS_INVALID", 0)
+                    end
+                    if options.name ~= nil then
+                        if type(options.name) ~= "string" or #options.name == 0
+                            or string.find(options.name, "[:/%s]") ~= nil then
+                            error("INTERFACE_NAME_INVALID", 0)
+                        end
+                        name = options.name
+                    end
+                    if options.version ~= nil then
+                        if type(options.version) ~= "number" or options.version < 1
+                            or options.version % 1 ~= 0 then
+                            error("INTERFACE_VERSION_INVALID", 0)
+                        end
+                        version = options.version
+                    end
                 end
                 local copy = {}
                 for k, v in pairs(methods) do
@@ -149,6 +178,8 @@ exports.create = function(host)
                 exported[callerModId] = {
                     ownerGeneration = callerGeneration,
                     methods = table.freeze(copy),
+                    name = name,
+                    version = version,
                 }
                 if not preparing then notifyWaiters(callerModId) end
                 return true
@@ -260,7 +291,45 @@ exports.create = function(host)
         end
     end
 
+    --[[ @summary Resolve one target's exported method table for an external caller. @param targetModId Target mod ID. @param name Requested interface name (named exports must match). @param minVersion Optional minimum interface version. @return Exported entry or nil when absent, unnamed mismatch, or below the minimum. ]]
+    local function resolveExport(targetModId, name, minVersion)
+        if type(targetModId) ~= "string" or #targetModId == 0 then
+            return nil
+        end
+        local entry = exported[targetModId]
+        if not entry then
+            return nil
+        end
+        if entry.name ~= nil then
+            if type(name) ~= "string" or name ~= entry.name then
+                return nil
+            end
+        elseif name ~= nil and type(name) ~= "string" then
+            return nil
+        end
+        if minVersion ~= nil then
+            if type(minVersion) ~= "number" or minVersion < 1 or minVersion % 1 ~= 0 then
+                return nil
+            end
+            if (entry.version or 1) < minVersion then
+                return nil
+            end
+        end
+        return entry
+    end
+
+    --[[ @summary Resolve a Base-exported interface for the Simoder host's JS/TS bridge. @param targetModId Exporting mod ID. @param name Requested interface name. @param minVersion Optional minimum version. @return Frozen method proxy or nil. ]]
+    local function get(targetModId, name, minVersion)
+        ensureRunning()
+        local entry = resolveExport(targetModId, name, minVersion)
+        if not entry then
+            return nil
+        end
+        return buildProxy(targetModId, nil, nil, nil, entry)
+    end
+
     return table.freeze({
+        get = get,
         forMod = forMod,
         beginReload = beginReload,
         revokeMod = revokeMod,

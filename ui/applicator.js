@@ -1,6 +1,174 @@
 (function(packetText) {
   "use strict";
   var __modules = {
+  "./anchors/claim-overlay": function(exports, module, require) {
+"use strict";
+/**
+ * Claim City row composition and overlay application.
+ *
+ * The host publishes only raw validated claim data (template/region/city locale keys, deposit
+ * ratings, transport access and ADR-0004 icon footprint) in the UI sync packet's `claimOverlay`
+ * field. This module owns the presentation semantics: locale references, the retail Claim City
+ * row shape, the loading-image name, the merge into `simcity.kRegionalDefaultCityInfo` (retail
+ * rows are never overwritten), and the `mCityDefaultData` repair the launcher relies on.
+ */
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.CLAIM_RATING_MARKER = exports.RETAIL_MAX_CLAIM_RATING = void 0;
+exports.fnv1NameHash = fnv1NameHash;
+exports.localeReference = localeReference;
+exports.regionLoadingImage = regionLoadingImage;
+exports.buildCityEntry = buildCityEntry;
+exports.buildTemplateEntry = buildTemplateEntry;
+exports.claimCityCount = claimCityCount;
+exports.applyClaimOverlay = applyClaimOverlay;
+/** Retail range of a claim-card deposit rating. */
+exports.RETAIL_MAX_CLAIM_RATING = 3;
+/** Marker stamped on rows this overlay injected so a re-injection may refresh its own row. */
+exports.CLAIM_RATING_MARKER = "__simoderClaimRatings";
+/**
+ * Multiply a 32-bit value by the FNV-1 prime (`0x01000193`) modulo 2^32 without `Math.imul`.
+ * EAWebKit's ES5 engine does not provide `Math.imul`; the 16-bit split keeps every intermediate
+ * exact in IEEE-754 doubles.
+ */
+function fnv1Multiply(hash) {
+    var lo = hash & 0xffff;
+    var hi = (hash >>> 16) & 0xffff;
+    var product = lo * 0x0193;
+    var high = (lo * 0x0100 + hi * 0x0193 + Math.floor(product / 0x10000)) & 0xffff;
+    return ((high * 0x10000) + (product & 0xffff)) >>> 0;
+}
+/**
+ * 32-bit GlassBox FNV-1 hash (multiply then XOR over ASCII-lowercased bytes), matching the retail
+ * locale-table hash used by `scrui.ParseLocaleString`.
+ */
+function fnv1NameHash(name) {
+    var hash = 0x811c9dc5;
+    var lower = String(name).toLowerCase();
+    for (var i = 0; i < lower.length; i += 1) {
+        var code = lower.charCodeAt(i);
+        var byte = code < 128 ? code : 0;
+        hash = (fnv1Multiply(hash) ^ byte) >>> 0;
+    }
+    return hash >>> 0;
+}
+/** Locale reference the retail UI resolves through `scrui.ParseLocaleString`. */
+function localeReference(template, key) {
+    var hex = fnv1NameHash(key).toString(16);
+    while (hex.length < 8) {
+        hex = "0" + hex;
+    }
+    return template + ".json!0x" + hex;
+}
+/** Complete PNG file name the loading screen loads for a custom template. */
+function regionLoadingImage(template) {
+    return template + "_LoadingBackDrop.png";
+}
+function ratingText(value) {
+    var bounded = Math.min(Math.max(Math.floor(Number(value) || 0), 0), exports.RETAIL_MAX_CLAIM_RATING);
+    return String(bounded);
+}
+/** Retail registry boolean spelling (`"true"` / `"false"`). */
+function boolText(value) {
+    return value ? "true" : "false";
+}
+/** The `cities` object entry for one raw city row. */
+function buildCityEntry(template, city) {
+    return {
+        cityName: localeReference(template, city.nameKey),
+        cityDescription: localeReference(template, city.descriptionKey),
+        percentageBuildable: "0",
+        residentialDesirability: "0",
+        wind: "0",
+        water: ratingText(city.ratings.water),
+        coal: ratingText(city.ratings.coal),
+        rawOre: ratingText(city.ratings.ore),
+        crudeOil: ratingText(city.ratings.oil),
+        tornadoes: "0",
+        earthquakes: "0",
+        rail: boolText(!!city.access.rail),
+        shipping: boolText(!!city.access.shipping),
+        resources: [],
+    };
+}
+/** The `kRegionalDefaultCityInfo[template]` object entry for one template row. */
+function buildTemplateEntry(template) {
+    var cities = {};
+    for (var i = 0; i < template.cities.length; i += 1) {
+        var city = template.cities[i];
+        cities[String(city.cityUid)] = buildCityEntry(template.template, city);
+    }
+    return {
+        __simoderClaimRatings: 1,
+        Enabled: 1,
+        regionName: localeReference(template.template, template.regionNameKey),
+        regionDescription: localeReference(template.template, template.regionDescriptionKey),
+        regionLoadingImage: regionLoadingImage(template.template),
+        labels: {},
+        cities: cities,
+    };
+}
+/** Total city rows in a payload. */
+function claimCityCount(payload) {
+    var count = 0;
+    for (var i = 0; i < payload.templates.length; i += 1) {
+        count += payload.templates[i].cities.length;
+    }
+    return count;
+}
+/**
+ * Apply raw claim data to the active view and return a bounded status for host logging.
+ *
+ * Missing `simcity.kRegionalDefaultCityInfo` returns `registry-missing` without throwing; retail
+ * rows are never overwritten (only absent or marker-stamped rows are written); a missing/empty
+ * payload returns `null` (no-op, quiet).
+ */
+function applyClaimOverlay(sim, payload) {
+    if (!payload || !payload.templates || payload.templates.length === 0) {
+        return null;
+    }
+    if (!sim || typeof sim !== "object" || typeof sim.kRegionalDefaultCityInfo !== "object" || sim.kRegionalDefaultCityInfo === null) {
+        return { status: "registry-missing", templates: 0, cities: 0 };
+    }
+    try {
+        var registry = sim.kRegionalDefaultCityInfo;
+        var entries = {};
+        var names = [];
+        for (var i = 0; i < payload.templates.length; i += 1) {
+            var template = payload.templates[i];
+            if (!template || !template.template) {
+                continue;
+            }
+            entries[template.template] = buildTemplateEntry(template);
+            names.push(template.template);
+        }
+        for (var i = 0; i < names.length; i += 1) {
+            var name_1 = names[i];
+            var existing = Object.prototype.hasOwnProperty.call(registry, name_1) ? registry[name_1] : null;
+            if (!Object.prototype.hasOwnProperty.call(registry, name_1)
+                || (existing && existing[exports.CLAIM_RATING_MARKER] === 1)) {
+                registry[name_1] = entries[name_1];
+            }
+        }
+        var handler = sim.gGlobalUIHandler && sim.gGlobalUIHandler.mRegionViewUIHandler;
+        if (handler && handler.mRegionData && !handler.mRegionData.mCityDefaultData) {
+            var regionData = handler.mRegionData;
+            var row = regionData.mRegionTypeName ? registry[regionData.mRegionTypeName] : null;
+            if (row) {
+                regionData.mCityDefaultData = row;
+            }
+        }
+        return { status: "applied", templates: names.length, cities: claimCityCount(payload) };
+    }
+    catch (err) {
+        return {
+            status: "error",
+            templates: 0,
+            cities: 0,
+            message: String((err && err.message) || err).slice(0, 160),
+        };
+    }
+}
+  },
   "./anchors/control-target": function(exports, module, require) {
 "use strict";
 /**
@@ -68,282 +236,6 @@ function applyModifyProps(target, node) {
     }
 }
   },
-  "./anchors/escape-menu": function(exports, module, require) {
-"use strict";
-/**
- * In-game Escape/Options menu anchoring (`ingame.options`) cloning the native Settings button.
- */
-Object.defineProperty(exports, "__esModule", { value: true });
-exports.removeVanillaEscButton = removeVanillaEscButton;
-exports.findInGameEscapeMenu = findInGameEscapeMenu;
-exports.mountVanillaEscButton = mountVanillaEscButton;
-var scrui_adapter_1 = require("../scrui-adapter");
-var vanilla_clone_1 = require("./vanilla-clone");
-function removeVanillaEscButton(doc) {
-    var existing = doc.getElementById("simoder-esc-vanilla-mods");
-    if (existing && existing.parentNode) {
-        existing.parentNode.removeChild(existing);
-    }
-}
-function hasPanelStyle(ctrl) {
-    if (!ctrl) {
-        return false;
-    }
-    var cls = ctrl.mRootElement && ctrl.mRootElement.className ? String(ctrl.mRootElement.className) : "";
-    if (cls.indexOf("Panel_flatFill_Bottom") !== -1) {
-        return true;
-    }
-    if (ctrl.mStyleList && ctrl.mStyleList.length) {
-        for (var si = 0; si < ctrl.mStyleList.length; si += 1) {
-            if (ctrl.mStyleList[si] && String(ctrl.mStyleList[si]).indexOf("Panel_flatFill_Bottom") !== -1) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-function findInGameEscapeMenu() {
-    var sim = window.simcity;
-    if (!sim) {
-        return null;
-    }
-    var mgr = (0, scrui_adapter_1.getUiManager)();
-    if (!mgr || typeof mgr.FindControlByID !== "function") {
-        return null;
-    }
-    var menuCtrl = mgr.FindControlByID(sim.kWinIDMainMenu || 185362957);
-    if (!(0, vanilla_clone_1.isCtrlVisible)(menuCtrl) || !menuCtrl.mRootElement) {
-        return null;
-    }
-    if (typeof sim.IsOptionMenuVisible === "function" && !sim.IsOptionMenuVisible()) {
-        return null;
-    }
-    var panelCtrl = null;
-    var mc = menuCtrl.mChildren || [];
-    for (var i = 0; i < mc.length; i += 1) {
-        if ((0, vanilla_clone_1.isCtrlVisible)(mc[i]) &&
-            mc[i].mRootElement &&
-            hasPanelStyle(mc[i]) &&
-            typeof mc[i].mWidth === "number" &&
-            typeof mc[i].mHeight === "number" &&
-            mc[i].mWidth >= 200 &&
-            mc[i].mWidth <= 800 &&
-            mc[i].mHeight >= 120) {
-            panelCtrl = mc[i];
-            break;
-        }
-    }
-    if (!panelCtrl) {
-        return null;
-    }
-    var buttons = [];
-    var collectButtons = function (ctrl) {
-        if (!ctrl || !(0, vanilla_clone_1.isCtrlVisible)(ctrl)) {
-            return;
-        }
-        if (ctrl.mRootElement && !(0, vanilla_clone_1.isSimoderNode)(ctrl.mRootElement)) {
-            var cls = ctrl.mRootElement.className ? String(ctrl.mRootElement.className) : "";
-            if (cls.indexOf("cButton") !== -1 &&
-                typeof ctrl.mWidth === "number" &&
-                typeof ctrl.mHeight === "number" &&
-                ctrl.mWidth >= 120 &&
-                ctrl.mHeight >= 20 &&
-                ctrl.mHeight <= 64) {
-                buttons.push({ ctrl: ctrl, pos: (0, vanilla_clone_1.getCtrlLocalPos)(ctrl) });
-            }
-        }
-        if (ctrl.mChildren && ctrl.mChildren.length) {
-            for (var ci = 0; ci < ctrl.mChildren.length; ci += 1) {
-                collectButtons(ctrl.mChildren[ci]);
-            }
-        }
-    };
-    collectButtons(panelCtrl);
-    if (!buttons.length) {
-        return null;
-    }
-    var settingsCtrl = mgr.FindControlByID(212665064);
-    if (!settingsCtrl || !(0, vanilla_clone_1.isCtrlVisible)(settingsCtrl) || !settingsCtrl.mRootElement || !(0, vanilla_clone_1.containsCtrl)(panelCtrl, settingsCtrl)) {
-        var topmost = buttons[0];
-        for (var i = 1; i < buttons.length; i += 1) {
-            if (buttons[i].pos[1] < topmost.pos[1]) {
-                topmost = buttons[i];
-            }
-        }
-        settingsCtrl = topmost.ctrl;
-    }
-    var topGroupCtrl = settingsCtrl.mParentControl || panelCtrl;
-    var settingsPos = (0, vanilla_clone_1.getCtrlLocalPos)(settingsCtrl);
-    var nextBelowY = null;
-    for (var i = 0; i < buttons.length; i += 1) {
-        if (buttons[i].ctrl === settingsCtrl) {
-            continue;
-        }
-        if (topGroupCtrl !== panelCtrl && !(0, vanilla_clone_1.containsCtrl)(topGroupCtrl, buttons[i].ctrl)) {
-            continue;
-        }
-        if (Math.abs(buttons[i].pos[0] - settingsPos[0]) <= 8 && buttons[i].pos[1] > settingsPos[1] + 4) {
-            if (nextBelowY === null || buttons[i].pos[1] < nextBelowY) {
-                nextBelowY = buttons[i].pos[1];
-            }
-        }
-    }
-    var pitch = Math.round(settingsCtrl.mHeight + 6);
-    if (nextBelowY !== null) {
-        var diff = Math.round(nextBelowY - settingsPos[1]);
-        if (diff >= 28 && diff <= 64) {
-            pitch = diff;
-        }
-    }
-    return {
-        panelCtrl: panelCtrl,
-        topGroupCtrl: topGroupCtrl,
-        templateBtn: settingsCtrl,
-        pitch: pitch,
-        width: settingsCtrl.mWidth,
-        height: settingsCtrl.mHeight,
-    };
-}
-function mountVanillaEscButton(doc, container, esc) {
-    if (!container || !esc || !esc.panelCtrl || !esc.panelCtrl.mRootElement || !esc.templateBtn || !esc.templateBtn.mRootElement || !container.querySelector) {
-        removeVanillaEscButton(doc);
-        if (container && container.style) {
-            container.style.display = "none";
-        }
-        return false;
-    }
-    var btn = container.querySelector(".simoder-btn");
-    if (!btn) {
-        removeVanillaEscButton(doc);
-        container.style.display = "none";
-        return false;
-    }
-    var setCtrlTop = function (ctrl, targetTop) {
-        if (!ctrl) {
-            return;
-        }
-        var curTop = Number(ctrl.mTop || 0);
-        if (Math.abs(curTop - targetTop) <= 0.5) {
-            return;
-        }
-        if (typeof ctrl.SetPosition === "function") {
-            ctrl.SetPosition(ctrl.mLeft, targetTop, ctrl.mWidth, ctrl.mHeight);
-        }
-        else if (typeof ctrl.SetTop === "function") {
-            ctrl.SetTop(targetTop);
-        }
-    };
-    if (typeof esc.templateBtn.__simoderOrigTop !== "number") {
-        esc.templateBtn.__simoderOrigTop = Number(esc.templateBtn.mTop || 0);
-    }
-    var settingsOrigTop = esc.templateBtn.__simoderOrigTop;
-    var mountHostCtrl = esc.panelCtrl;
-    var cloneLeft = Math.round(Number(esc.templateBtn.mLeft || 0) * 10) / 10;
-    var cloneTop = Math.round((settingsOrigTop + esc.pitch) * 10) / 10;
-    if (esc.topGroupCtrl && esc.topGroupCtrl !== esc.panelCtrl && esc.topGroupCtrl.mRootElement) {
-        mountHostCtrl = esc.topGroupCtrl;
-        if (typeof esc.topGroupCtrl.__simoderOrigTop !== "number") {
-            esc.topGroupCtrl.__simoderOrigTop = Number(esc.topGroupCtrl.mTop || 0);
-        }
-        if (typeof esc.topGroupCtrl.__simoderOrigHeight !== "number") {
-            esc.topGroupCtrl.__simoderOrigHeight = Number(esc.topGroupCtrl.mHeight || 0);
-        }
-        var topGroupOrigTop = esc.topGroupCtrl.__simoderOrigTop;
-        var topGroupOrigHeight = esc.topGroupCtrl.__simoderOrigHeight;
-        var gKids = esc.topGroupCtrl.mChildren || [];
-        for (var gi = 0; gi < gKids.length; gi += 1) {
-            var gCh = gKids[gi];
-            if (!gCh || gCh === esc.templateBtn || (gCh.mRootElement && (0, vanilla_clone_1.isSimoderNode)(gCh.mRootElement))) {
-                continue;
-            }
-            if (typeof gCh.__simoderOrigTop !== "number") {
-                gCh.__simoderOrigTop = Number(gCh.mTop || 0);
-            }
-            var gOrigTop = gCh.__simoderOrigTop;
-            if (gOrigTop > settingsOrigTop + 1) {
-                setCtrlTop(gCh, gOrigTop + esc.pitch);
-            }
-        }
-        var targetTopGroupHeight = Math.round(topGroupOrigHeight + esc.pitch);
-        if (typeof esc.topGroupCtrl.SetHeight === "function" &&
-            typeof esc.topGroupCtrl.mHeight === "number" &&
-            Math.abs(esc.topGroupCtrl.mHeight - targetTopGroupHeight) > 1) {
-            esc.topGroupCtrl.SetHeight(targetTopGroupHeight);
-        }
-        var thresholdY = topGroupOrigTop + topGroupOrigHeight - 4;
-        var pKids = esc.panelCtrl.mChildren || [];
-        var maxPanelBottom = topGroupOrigTop + targetTopGroupHeight;
-        for (var pi = 0; pi < pKids.length; pi += 1) {
-            var pCh = pKids[pi];
-            if (!pCh || pCh === esc.topGroupCtrl || (pCh.mRootElement && (0, vanilla_clone_1.isSimoderNode)(pCh.mRootElement))) {
-                continue;
-            }
-            if (typeof pCh.__simoderOrigTop !== "number") {
-                pCh.__simoderOrigTop = Number(pCh.mTop || 0);
-            }
-            var pOrigTop = pCh.__simoderOrigTop;
-            var pTargetTop = pOrigTop >= thresholdY ? pOrigTop + esc.pitch : pOrigTop;
-            if (pOrigTop >= thresholdY) {
-                setCtrlTop(pCh, pTargetTop);
-            }
-            if (pCh.mIsVisible !== false && typeof pCh.mHeight === "number") {
-                var pBottom = pTargetTop + pCh.mHeight;
-                if (pBottom > maxPanelBottom) {
-                    maxPanelBottom = pBottom;
-                }
-            }
-        }
-        var targetPanelHeight = Math.round(maxPanelBottom);
-        if (typeof esc.panelCtrl.SetHeight === "function" &&
-            typeof esc.panelCtrl.mHeight === "number" &&
-            Math.abs(esc.panelCtrl.mHeight - targetPanelHeight) > 1) {
-            esc.panelCtrl.SetHeight(targetPanelHeight);
-        }
-    }
-    var lblInfo = (0, vanilla_clone_1.extractTriggerLabelAndBadge)(btn, "Mods");
-    var labelText = lblInfo.label;
-    var badgeText = lblInfo.badge;
-    var parentEl = mountHostCtrl.mRootElement;
-    var clone = doc.getElementById("simoder-esc-vanilla-mods");
-    if (!clone ||
-        clone.parentNode !== parentEl ||
-        clone.getAttribute("data-simoder-vanilla-label") !== labelText ||
-        clone.getAttribute("data-simoder-vanilla-badge") !== badgeText) {
-        removeVanillaEscButton(doc);
-        clone = esc.templateBtn.mRootElement.cloneNode(true);
-        (0, vanilla_clone_1.populateVanillaCloneContent)(doc, clone, labelText, badgeText);
-        clone.id = "simoder-esc-vanilla-mods";
-        clone.setAttribute("data-simoder-slot", "esc.vanilla.clone");
-        clone.setAttribute("data-simoder-vanilla-label", labelText);
-        clone.setAttribute("data-simoder-vanilla-badge", badgeText);
-        parentEl.appendChild(clone);
-    }
-    if (clone.style) {
-        var tplStyle = (esc.templateBtn.mRootElement && esc.templateBtn.mRootElement.style) || {};
-        clone.__simoderBaseZIndex = "10";
-        clone.style.position = "absolute";
-        clone.style.left = cloneLeft + "px";
-        clone.style.top = cloneTop + "px";
-        clone.style.right = "auto";
-        clone.style.bottom = "auto";
-        clone.style.width = Math.round(esc.width) + "px";
-        clone.style.height = Math.round(esc.height) + "px";
-        clone.style.cursor = tplStyle.cursor || "";
-        clone.style.pointerEvents = "auto";
-        clone.style.visibility = "visible";
-        clone.style.opacity = "1";
-        if (!(clone.__simoderCurScale > 1.002)) {
-            clone.style.zIndex = "10";
-        }
-        if (!clone.style.display || clone.style.display === "none") {
-            clone.style.display = "inline";
-        }
-    }
-    (0, vanilla_clone_1.bindVanillaButtonClone)(clone, esc.templateBtn, btn, true);
-    container.style.display = "none";
-    return true;
-}
-  },
   "./anchors/launcher": function(exports, module, require) {
 "use strict";
 /**
@@ -352,7 +244,7 @@ function mountVanillaEscButton(doc, container, esc) {
  */
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.positionLauncherSlot = positionLauncherSlot;
-var vanilla_clone_1 = require("./vanilla-clone");
+var scrui_utils_1 = require("../scrui-utils");
 function positionLauncherSlot(doc, container) {
     if (!doc.getElementsByTagName || !container.style) {
         return;
@@ -367,7 +259,7 @@ function positionLauncherSlot(doc, container) {
         var els = doc.getElementsByTagName(tags[t]);
         for (var i = 0; i < els.length; i += 1) {
             var el = els[i];
-            if ((0, vanilla_clone_1.isSimoderNode)(el) || typeof el.getBoundingClientRect !== "function") {
+            if ((0, scrui_utils_1.isSimoderNode)(el) || typeof el.getBoundingClientRect !== "function") {
                 continue;
             }
             var rect = el.getBoundingClientRect();
@@ -433,501 +325,6 @@ function positionLauncherSlot(doc, container) {
     }
 }
   },
-  "./anchors/main-menu-hub": function(exports, module, require) {
-"use strict";
-/**
- * Main Menu Hub column anchoring (`MODS` below `PLAY`) and 60fps `scrui.cAnimation`
- * synchronization so injected buttons slide out smoothly with the native mode panel.
- */
-Object.defineProperty(exports, "__esModule", { value: true });
-exports.removeVanillaHubButton = removeVanillaHubButton;
-exports.findMainMenuHubColumn = findMainMenuHubColumn;
-exports.installHubAnimationHook = installHubAnimationHook;
-exports.mountVanillaHubButton = mountVanillaHubButton;
-exports.positionMainMenuSlot = positionMainMenuSlot;
-var scrui_adapter_1 = require("../scrui-adapter");
-var vanilla_clone_1 = require("./vanilla-clone");
-var HUB_ANIMATION_IDS = [241354926, 244749562, 253643031, 267879713, 267897006];
-function removeVanillaHubButton(doc) {
-    var existing = doc.getElementById("simoder-hub-vanilla-mods");
-    if (existing && existing.parentNode) {
-        existing.parentNode.removeChild(existing);
-    }
-}
-function readPlayTypography(ctrl) {
-    if (!ctrl || !ctrl.mRootElement || typeof window.getComputedStyle !== "function") {
-        return null;
-    }
-    var textEl = ctrl.mTextElement || null;
-    if (!textEl && ctrl.mRootElement.getElementsByTagName) {
-        var kids = ctrl.mRootElement.getElementsByTagName("*");
-        for (var ki = 0; ki < kids.length; ki += 1) {
-            if (kids[ki] && kids[ki].textContent && String(kids[ki].textContent).replace(/^\s+|\s+$/g, "").length > 0) {
-                textEl = kids[ki];
-                break;
-            }
-        }
-    }
-    if (!textEl) {
-        textEl = ctrl.mRootElement;
-    }
-    try {
-        var cs = window.getComputedStyle(textEl, null);
-        if (!cs) {
-            return null;
-        }
-        return {
-            fontFamily: cs.fontFamily || "",
-            fontSize: cs.fontSize || "",
-            fontWeight: cs.fontWeight || "",
-            color: cs.color || "",
-        };
-    }
-    catch (_e) {
-        return null;
-    }
-}
-function findMainMenuHubColumn(doc) {
-    var viewH = window.innerHeight || (doc.documentElement && doc.documentElement.clientHeight) || 720;
-    var viewW = window.innerWidth || (doc.documentElement && doc.documentElement.clientWidth) || 1280;
-    var mgr = (0, scrui_adapter_1.getUiManager)();
-    if (mgr && typeof mgr.FindControlByID === "function") {
-        var playCtrl_1 = mgr.FindControlByID(237051648);
-        if (playCtrl_1 &&
-            (0, vanilla_clone_1.isCtrlVisible)(playCtrl_1) &&
-            playCtrl_1.mRootElement &&
-            typeof playCtrl_1.mWidth === "number" &&
-            typeof playCtrl_1.mHeight === "number" &&
-            playCtrl_1.mWidth >= 100 &&
-            playCtrl_1.mHeight >= 20 &&
-            typeof playCtrl_1.mRootElement.getBoundingClientRect === "function") {
-            var playRect = playCtrl_1.mRootElement.getBoundingClientRect();
-            if (playRect &&
-                playRect.width >= 100 &&
-                playRect.height >= 20 &&
-                playRect.left >= 0 &&
-                playRect.top >= 0 &&
-                playRect.right <= viewW &&
-                playRect.bottom <= viewH) {
-                var playPos_1 = (0, vanilla_clone_1.getCtrlLocalPos)(playCtrl_1);
-                var resumeCtrl_1 = mgr.FindControlByID(237051575);
-                var resumePos = null;
-                var localPitch = Math.round(playCtrl_1.mHeight + 8);
-                if (resumeCtrl_1 && (0, vanilla_clone_1.isCtrlVisible)(resumeCtrl_1) && resumeCtrl_1.mRootElement && typeof resumeCtrl_1.mHeight === "number") {
-                    resumePos = (0, vanilla_clone_1.getCtrlLocalPos)(resumeCtrl_1);
-                    if (playPos_1[1] > resumePos[1]) {
-                        localPitch = Math.max(24, Math.min(140, Math.round(playPos_1[1] - resumePos[1])));
-                    }
-                }
-                var hubCtrl = mgr.FindControlByID(241896001);
-                var walkRoot = hubCtrl || playCtrl_1.mParentControl;
-                var panels_1 = [];
-                var playCenterX_1 = playPos_1[0] + playCtrl_1.mWidth * 0.5;
-                var seenCtrls_1 = [];
-                var alreadySeen_1 = function (c) {
-                    for (var si = 0; si < seenCtrls_1.length; si += 1) {
-                        if (seenCtrls_1[si] === c) {
-                            return true;
-                        }
-                    }
-                    return false;
-                };
-                var collectPanels_1 = function (ctrl) {
-                    if (!ctrl || !(0, vanilla_clone_1.isCtrlVisible)(ctrl) || alreadySeen_1(ctrl)) {
-                        return;
-                    }
-                    seenCtrls_1.push(ctrl);
-                    if (ctrl === playCtrl_1 || ctrl === resumeCtrl_1 || (0, vanilla_clone_1.containsCtrl)(playCtrl_1, ctrl) || (resumeCtrl_1 && (0, vanilla_clone_1.containsCtrl)(resumeCtrl_1, ctrl))) {
-                        return;
-                    }
-                    if (ctrl.mRootElement && typeof ctrl.mWidth === "number" && typeof ctrl.mHeight === "number" && ctrl.mWidth > 0 && ctrl.mHeight > 0) {
-                        var cPos = (0, vanilla_clone_1.getCtrlLocalPos)(ctrl);
-                        var ctrlCenterX = cPos[0] + ctrl.mWidth * 0.5;
-                        if (Math.abs(ctrlCenterX - playCenterX_1) <= 40 &&
-                            ctrl.mWidth >= playCtrl_1.mWidth * 0.75 &&
-                            ctrl.mWidth <= playCtrl_1.mWidth + 140 &&
-                            cPos[1] <= playPos_1[1] + 20 &&
-                            cPos[1] + ctrl.mHeight >= playPos_1[1] + playCtrl_1.mHeight - 20 &&
-                            ctrl.mHeight >= playCtrl_1.mHeight * 1.4 &&
-                            ctrl.mHeight <= playCtrl_1.mHeight * 6) {
-                            panels_1.push(ctrl);
-                        }
-                    }
-                    if (ctrl.mChildren && ctrl.mChildren.length) {
-                        for (var ci = 0; ci < ctrl.mChildren.length; ci += 1) {
-                            collectPanels_1(ctrl.mChildren[ci]);
-                        }
-                    }
-                };
-                collectPanels_1(walkRoot);
-                if (playCtrl_1.mParentControl && playCtrl_1.mParentControl !== walkRoot) {
-                    collectPanels_1(playCtrl_1.mParentControl);
-                }
-                return {
-                    rect: playRect,
-                    playPos: playPos_1,
-                    resumePos: resumePos,
-                    localPitch: localPitch,
-                    typography: readPlayTypography(playCtrl_1),
-                    playCtrl: playCtrl_1,
-                    resumeCtrl: resumeCtrl_1,
-                    panels: panels_1,
-                    viewW: viewW,
-                    viewH: viewH,
-                };
-            }
-        }
-    }
-    if (!doc.getElementsByTagName) {
-        return null;
-    }
-    var all = doc.getElementsByTagName("*");
-    var bestRect = null;
-    for (var i = 0; i < all.length; i += 1) {
-        var el = all[i];
-        if ((0, vanilla_clone_1.isSimoderNode)(el) || typeof el.getBoundingClientRect !== "function") {
-            continue;
-        }
-        var bg = el.style && el.style.backgroundImage ? String(el.style.backgroundImage) : "";
-        if (!bg && typeof window.getComputedStyle === "function") {
-            try {
-                bg = String(window.getComputedStyle(el, null).backgroundImage || "");
-            }
-            catch (_e) { }
-        }
-        var src = el.src ? String(el.src) : "";
-        if (bg.indexOf("Button_HUB_Main") === -1 && src.indexOf("Button_HUB_Main") === -1) {
-            continue;
-        }
-        var rect = el.getBoundingClientRect();
-        if (!rect || rect.width < 140 || rect.height < 20 || rect.top < 0 || rect.bottom > viewH - 20 || rect.left > viewW * 0.5) {
-            continue;
-        }
-        if (!bestRect || rect.bottom > bestRect.bottom) {
-            bestRect = rect;
-        }
-    }
-    return bestRect
-        ? {
-            rect: bestRect,
-            playPos: null,
-            resumePos: null,
-            localPitch: Math.round(bestRect.height + 8),
-            typography: null,
-            playCtrl: null,
-            resumeCtrl: null,
-            panels: [],
-            viewW: viewW,
-            viewH: viewH,
-        }
-        : null;
-}
-function getActiveHubAnimation() {
-    var sim = window.simcity;
-    if (sim && sim.gHubUIHandler && typeof sim.gHubUIHandler.GetAnimation === "function") {
-        try {
-            return sim.gHubUIHandler.GetAnimation();
-        }
-        catch (_e) { }
-    }
-    return null;
-}
-function patchHubPanelKeyframes(hub) {
-    var driven = {};
-    if (!hub.panels || !hub.panels.length || !hub.playCtrl) {
-        return driven;
-    }
-    var sim = window.simcity;
-    var mgr = (0, scrui_adapter_1.getUiManager)();
-    var isHubPanel = function (ctrl) {
-        for (var i = 0; i < hub.panels.length; i += 1) {
-            if (hub.panels[i] === ctrl) {
-                return true;
-            }
-        }
-        return false;
-    };
-    for (var ai = 0; ai < HUB_ANIMATION_IDS.length; ai += 1) {
-        var animId = HUB_ANIMATION_IDS[ai];
-        var anim = null;
-        try {
-            if (sim && sim.gHubUIHandler && typeof sim.gHubUIHandler.FindAnimationByID === "function") {
-                anim = sim.gHubUIHandler.FindAnimationByID(animId);
-            }
-            else if (mgr && typeof mgr.FindAnimationByID === "function") {
-                anim = mgr.FindAnimationByID(animId);
-            }
-        }
-        catch (_e) { }
-        if (!anim || !anim.mControlTimelines) {
-            continue;
-        }
-        for (var ti = 0; ti < anim.mControlTimelines.length; ti += 1) {
-            var tl = anim.mControlTimelines[ti];
-            if (!tl || !tl.mPropertyTimelines) {
-                continue;
-            }
-            for (var pi = 0; pi < tl.mPropertyTimelines.length; pi += 1) {
-                var pt = tl.mPropertyTimelines[pi];
-                if (!pt || !pt.mKeyFrames || !pt.mKeyFrames.length) {
-                    continue;
-                }
-                var targetCtrl = tl.mAnimatedControl;
-                if (typeof pt.IsExposedProperty === "function" && pt.IsExposedProperty() && typeof pt.GetExposedProperty === "function") {
-                    try {
-                        var exp = pt.GetExposedProperty();
-                        if (exp && exp.mControl) {
-                            targetCtrl = exp.mControl;
-                        }
-                    }
-                    catch (_e) { }
-                }
-                if (!targetCtrl || !isHubPanel(targetCtrl)) {
-                    continue;
-                }
-                var propName = pt.mPropertyData && pt.mPropertyData.mName ? String(pt.mPropertyData.mName).toLowerCase() : "";
-                if (pt.mPropertyID !== "height" && propName.indexOf("height") === -1) {
-                    continue;
-                }
-                if (typeof targetCtrl.mControlID === "number") {
-                    driven[targetCtrl.mControlID] = true;
-                }
-                for (var ki = 0; ki < pt.mKeyFrames.length; ki += 1) {
-                    var kf = pt.mKeyFrames[ki];
-                    if (!kf || typeof kf.mValue !== "number") {
-                        continue;
-                    }
-                    if (typeof kf.__simoderOrigHeight !== "number") {
-                        kf.__simoderOrigHeight = kf.mValue;
-                    }
-                    if (kf.__simoderOrigHeight >= hub.playCtrl.mHeight * 1.4) {
-                        kf.mValue = kf.__simoderOrigHeight + hub.localPitch;
-                    }
-                }
-            }
-        }
-    }
-    return driven;
-}
-function expandHubPanels(hub, animProg, isPlaying, drivenPanels) {
-    if (!hub.panels || !hub.panels.length || !hub.playCtrl || !hub.playPos) {
-        return;
-    }
-    var origPlayTop = hub.playCtrl.mTop;
-    var origPlayHeight = hub.playCtrl.mHeight;
-    var origResumeTop = hub.resumeCtrl ? hub.resumeCtrl.mTop : null;
-    var origResumeHeight = hub.resumeCtrl ? hub.resumeCtrl.mHeight : null;
-    var pitchScaled = isPlaying ? Math.round(hub.localPitch * animProg) : hub.localPitch;
-    var modsBottomY = hub.playPos[1] + pitchScaled + hub.playCtrl.mHeight;
-    var containsPanel = function (candidate) {
-        for (var j = 0; j < hub.panels.length; j += 1) {
-            if (hub.panels[j] === candidate) {
-                return true;
-            }
-        }
-        return false;
-    };
-    for (var pi = 0; pi < hub.panels.length; pi += 1) {
-        var pCtrl = hub.panels[pi];
-        if (!pCtrl || typeof pCtrl.SetHeight !== "function" || typeof pCtrl.mHeight !== "number") {
-            continue;
-        }
-        if (isPlaying && typeof pCtrl.mControlID === "number" && drivenPanels[pCtrl.mControlID]) {
-            continue;
-        }
-        var vPin = pCtrl.mVerticalPinType;
-        if (pCtrl.mParentControl && containsPanel(pCtrl.mParentControl) && (vPin === 2 || vPin === 4 || vPin === 5)) {
-            continue;
-        }
-        var targetHeight = void 0;
-        if (pCtrl.mControlID === 241896001) {
-            targetHeight = Math.round(hub.playCtrl.mTop + pitchScaled + hub.playCtrl.mHeight);
-        }
-        else {
-            var pPos = (0, vanilla_clone_1.getCtrlLocalPos)(pCtrl);
-            targetHeight = Math.round(modsBottomY - pPos[1] - 7);
-        }
-        if (targetHeight > 0 && Math.abs(pCtrl.mHeight - targetHeight) > 1) {
-            pCtrl.SetHeight(targetHeight);
-        }
-    }
-    if (typeof hub.playCtrl.SetPosition === "function" &&
-        typeof origPlayTop === "number" &&
-        typeof origPlayHeight === "number" &&
-        (hub.playCtrl.mTop !== origPlayTop || hub.playCtrl.mHeight !== origPlayHeight)) {
-        hub.playCtrl.SetPosition(hub.playCtrl.mLeft, origPlayTop, hub.playCtrl.mWidth, origPlayHeight);
-    }
-    if (hub.resumeCtrl &&
-        typeof hub.resumeCtrl.SetPosition === "function" &&
-        typeof origResumeTop === "number" &&
-        typeof origResumeHeight === "number" &&
-        (hub.resumeCtrl.mTop !== origResumeTop || hub.resumeCtrl.mHeight !== origResumeHeight)) {
-        hub.resumeCtrl.SetPosition(hub.resumeCtrl.mLeft, origResumeTop, hub.resumeCtrl.mWidth, origResumeHeight);
-    }
-}
-function syncCloneToHubFrame(doc, clone, hub) {
-    if (!clone || !clone.style || !hub.playCtrl || !hub.playCtrl.mRootElement) {
-        return;
-    }
-    var playEl = hub.playCtrl.mRootElement;
-    var playStyle = playEl.style || {};
-    var playTop = parseFloat(playStyle.top);
-    if (isNaN(playTop)) {
-        playTop = Number(hub.playCtrl.mTop || 0);
-    }
-    var hubAnim = getActiveHubAnimation();
-    var isPlaying = !!(hubAnim && typeof hubAnim.IsPlaying === "function" && hubAnim.IsPlaying());
-    var animProg = 1;
-    if (isPlaying) {
-        var dur = typeof hubAnim.GetDurationMS === "function" ? Number(hubAnim.GetDurationMS() || 0) : 0;
-        animProg = dur > 0 ? Math.max(0, Math.min(1, Number(hubAnim.mCurrentTimeMS || 0) / dur)) : 1;
-    }
-    var drivenPanels = patchHubPanelKeyframes(hub);
-    expandHubPanels(hub, animProg, isPlaying, drivenPanels);
-    var pitchNow = hub.localPitch;
-    if (isPlaying) {
-        if (hub.resumeCtrl && (0, vanilla_clone_1.isCtrlVisible)(hub.resumeCtrl) && playTop > Number(hub.resumeCtrl.mTop || 0) + 2) {
-            pitchNow = Math.min(hub.localPitch, Math.max(0, playTop - Number(hub.resumeCtrl.mTop || 0)));
-        }
-        else {
-            pitchNow = Math.round(hub.localPitch * animProg);
-        }
-    }
-    var cloneTop = Math.round(playTop + pitchNow);
-    var playOpacity = typeof hub.playCtrl.mOpacity === "number" ? hub.playCtrl.mOpacity : parseFloat(playStyle.opacity);
-    if (isNaN(playOpacity)) {
-        playOpacity = 1;
-    }
-    var finalOpacity = Math.max(0, Math.min(1, playOpacity));
-    if (isPlaying) {
-        var reveal = Math.max(0, Math.min(1, (animProg - 0.15) / 0.65));
-        finalOpacity = finalOpacity * reveal;
-    }
-    clone.style.position = "absolute";
-    clone.style.left = playStyle.left || Math.round(hub.playCtrl.mLeft || 0) + "px";
-    clone.style.top = cloneTop + "px";
-    clone.style.right = "auto";
-    clone.style.bottom = "auto";
-    clone.style.width = playStyle.width || Math.round(hub.playCtrl.mWidth || 0) + "px";
-    clone.style.height = playStyle.height || Math.round(hub.playCtrl.mHeight || 0) + "px";
-    clone.style.cursor = playStyle.cursor || "";
-    clone.style.pointerEvents = finalOpacity >= 0.85 ? "auto" : "none";
-    clone.style.visibility = finalOpacity <= 0.02 || !(0, vanilla_clone_1.isCtrlVisible)(hub.playCtrl) ? "hidden" : "visible";
-    clone.style.opacity = String(Math.round(finalOpacity * 100) / 100);
-    if (!clone.style.display || clone.style.display === "none") {
-        clone.style.display = "inline";
-    }
-}
-function installHubAnimationHook(host, doc) {
-    var scrui = window.scrui;
-    if (!scrui || !scrui.cAnimation || !scrui.cAnimation.prototype) {
-        return;
-    }
-    var proto = scrui.cAnimation.prototype;
-    if (proto.__simoderHubAnimWrapped) {
-        return;
-    }
-    proto.__simoderHubAnimWrapped = true;
-    var wrapMethod = function (name) {
-        var orig = proto[name];
-        if (typeof orig !== "function") {
-            return;
-        }
-        proto[name] = function () {
-            var res = orig.apply(this, arguments);
-            if (!host.__simoderInAnimSync && host.lastPhase === "main.menu") {
-                host.__simoderInAnimSync = true;
-                try {
-                    var clone = doc.getElementById("simoder-hub-vanilla-mods");
-                    if (clone) {
-                        var hub = findMainMenuHubColumn(doc);
-                        if (hub && hub.playCtrl) {
-                            syncCloneToHubFrame(doc, clone, hub);
-                        }
-                    }
-                }
-                catch (_e) {
-                }
-                finally {
-                    host.__simoderInAnimSync = false;
-                }
-            }
-            return res;
-        };
-    };
-    wrapMethod("Update");
-    wrapMethod("JumpToTime");
-}
-function mountVanillaHubButton(host, doc, container, hub) {
-    if (!container || !hub || !hub.playCtrl || !hub.playCtrl.mRootElement || !hub.playCtrl.mRootElement.parentNode || !container.querySelector) {
-        return false;
-    }
-    var btn = container.querySelector(".simoder-btn");
-    if (!btn) {
-        return false;
-    }
-    installHubAnimationHook(host, doc);
-    var lblInfo = (0, vanilla_clone_1.extractTriggerLabelAndBadge)(btn, "MODS");
-    var labelText = lblInfo.label;
-    var badgeText = lblInfo.badge;
-    var parentEl = hub.playCtrl.mRootElement.parentNode;
-    var clone = doc.getElementById("simoder-hub-vanilla-mods");
-    if (!clone ||
-        clone.parentNode !== parentEl ||
-        clone.getAttribute("data-simoder-vanilla-label") !== labelText ||
-        clone.getAttribute("data-simoder-vanilla-badge") !== badgeText) {
-        removeVanillaHubButton(doc);
-        clone = hub.playCtrl.mRootElement.cloneNode(true);
-        (0, vanilla_clone_1.populateVanillaCloneContent)(doc, clone, labelText, badgeText);
-        clone.id = "simoder-hub-vanilla-mods";
-        clone.setAttribute("data-simoder-slot", "hub.vanilla.clone");
-        clone.setAttribute("data-simoder-vanilla-label", labelText);
-        clone.setAttribute("data-simoder-vanilla-badge", badgeText);
-        parentEl.appendChild(clone);
-    }
-    syncCloneToHubFrame(doc, clone, hub);
-    (0, vanilla_clone_1.bindVanillaButtonClone)(clone, hub.playCtrl, btn, true);
-    container.style.display = "none";
-    return true;
-}
-function positionMainMenuSlot(host, doc, container) {
-    installHubAnimationHook(host, doc);
-    var hub = findMainMenuHubColumn(doc);
-    if (!hub) {
-        container.style.display = "none";
-        removeVanillaHubButton(doc);
-        return;
-    }
-    if (mountVanillaHubButton(host, doc, container, hub)) {
-        return;
-    }
-    var step = Math.round(hub.rect.height + 8);
-    container.style.display = "block";
-    container.style.left = Math.round(hub.rect.left) + "px";
-    container.style.right = "auto";
-    container.style.top = Math.round(hub.rect.top + step) + "px";
-    container.style.bottom = "auto";
-    container.style.width = Math.round(hub.rect.width) + "px";
-    container.style.height = Math.round(hub.rect.height) + "px";
-    if (hub.typography && container.querySelector) {
-        var hubBtn = container.querySelector(".simoder-btn");
-        if (hubBtn && hubBtn.style) {
-            if (hub.typography.fontSize) {
-                hubBtn.style.fontSize = hub.typography.fontSize;
-            }
-            if (hub.typography.fontFamily) {
-                hubBtn.style.fontFamily = hub.typography.fontFamily;
-            }
-            if (hub.typography.fontWeight) {
-                hubBtn.style.fontWeight = hub.typography.fontWeight;
-            }
-            if (hub.typography.color) {
-                hubBtn.style.color = hub.typography.color;
-            }
-        }
-    }
-}
-  },
   "./anchors/native-anchor": function(exports, module, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -944,18 +341,450 @@ function positionAfterText(panelWidth, panelHeight, left, top, textWidth, textHe
     return { x: Math.round(x), y: Math.round(y) };
 }
   },
-  "./anchors/region-view": function(exports, module, require) {
+  "./anchors/region-context": function(exports, module, require) {
 "use strict";
 /**
- * Region view (`MY_GAMES_PANEL`) preview & region-tile anchoring for `region.actions`.
- * Keeps `region.actions` hidden when no region preview/grid is active.
+ * Pure helpers for the region identity the Base UI reports to Simoder.
+ *
+ * The host needs the active region id and canonical template key while the player is in the
+ * Resume Game region map so a saved custom region's shared alias can open its profile-side
+ * site-0 state; during the loading transition that identity must survive the phase change.
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.findActiveRegionPreview = findActiveRegionPreview;
-exports.clearRegionTileButtons = clearRegionTileButtons;
-exports.syncRegionTileButtons = syncRegionTileButtons;
-exports.positionRegionSlot = positionRegionSlot;
-var scrui_adapter_1 = require("../scrui-adapter");
+exports.OPEN_REGION_MODS_ACTION = exports.REGION_ACTION_NAME_MAX = exports.REGION_ACTION_ID_MAX = void 0;
+exports.regionTemplateName = regionTemplateName;
+exports.mapCityUids = mapCityUids;
+exports.mergeCityUids = mergeCityUids;
+exports.mapRootCandidate = mapRootCandidate;
+exports.pickRegionRoot = pickRegionRoot;
+exports.shouldClearRegionContext = shouldClearRegionContext;
+exports.shouldShowRegionActions = shouldShowRegionActions;
+exports.findRegionWindowRoot = findRegionWindowRoot;
+exports.regionSlotPlacement = regionSlotPlacement;
+exports.hideRegionActions = hideRegionActions;
+exports.rememberRegionContext = rememberRegionContext;
+exports.forgetRememberedRegionContext = forgetRememberedRegionContext;
+exports.readRememberedRegionContext = readRememberedRegionContext;
+exports.regionActionEventValue = regionActionEventValue;
+exports.isRegionContextPayload = isRegionContextPayload;
+exports.resolveReportedRegionContext = resolveReportedRegionContext;
+/** Canonical template key carried by a region/map object. Display/localized names are never returned. */
+function regionTemplateName(regionData) {
+    if (!regionData || typeof regionData !== "object") {
+        return null;
+    }
+    var candidates = [
+        regionData.template && regionData.template.name,
+        regionData.templateName,
+        regionData.regionTemplateName,
+        regionData.boxes && regionData.boxes.length > 0 && regionData.boxes[0] && regionData.boxes[0].regionTemplateName,
+    ];
+    for (var i = 0; i < candidates.length; i += 1) {
+        var value = candidates[i];
+        if (typeof value === "string" && value !== "") {
+            return value;
+        }
+    }
+    return null;
+}
+/** Map every region box with both an id and a uid to `boxId -> cityUid`. */
+function mapCityUids(regionData) {
+    var out = {};
+    var boxes = regionData && regionData.boxes;
+    if (!boxes || typeof boxes.length !== "number") {
+        return out;
+    }
+    for (var i = 0; i < boxes.length; i += 1) {
+        var box = boxes[i];
+        if (!box || box.id === undefined || box.id === null || box.uid === undefined || box.uid === null) {
+            continue;
+        }
+        var boxId = String(box.id);
+        var uid = String(box.uid);
+        if (boxId === "" || uid === "" || uid === "0") {
+            continue;
+        }
+        out[boxId] = uid;
+    }
+    return out;
+}
+/** Merge box->uid maps; later sources win for the same box id. */
+function mergeCityUids() {
+    var maps = [];
+    for (var _i = 0; _i < arguments.length; _i++) {
+        maps[_i] = arguments[_i];
+    }
+    var out = {};
+    for (var i = 0; i < maps.length; i += 1) {
+        var source = maps[i];
+        if (!source) {
+            continue;
+        }
+        var keys = Object.keys(source);
+        for (var k = 0; k < keys.length; k += 1) {
+            var key = keys[k];
+            var value = source[key];
+            if (value !== undefined && value !== null && String(value) !== "") {
+                out[key] = String(value);
+            }
+        }
+    }
+    return out;
+}
+/**
+ * The root element of a control/layout that is not explicitly hidden. A hidden-but-laid-out
+ * parent must not publish a region from its sized child frame. Accepts a DOM element directly
+ * (retail uses one for `mParentDivObj`) and honours the control visibility API when present.
+ */
+function mapRootCandidate(control) {
+    if (!control || control.mIsVisible === false) {
+        return null;
+    }
+    if (typeof control.GetAbsoluteVisibility === "function") {
+        try {
+            if (!control.GetAbsoluteVisibility()) {
+                return null;
+            }
+        }
+        catch (_e) { }
+    }
+    if (control.mRootElement) {
+        return control.mRootElement;
+    }
+    return typeof control.getBoundingClientRect === "function" ? control : null;
+}
+/** Whether a root rect has a real map-sized frame; hidden templates report a 0×0 rect. */
+function rectHasRegionMapSize(rect) {
+    return !!rect && rect.width >= 180 && rect.height >= 120;
+}
+/** Whether a map-sized frame fits inside the current viewport. */
+function rectInViewport(rect, viewW, viewH) {
+    return rectHasRegionMapSize(rect)
+        && rect.right <= viewW + 4 && rect.bottom <= viewH + 4
+        && rect.left >= 0 && rect.top >= 0;
+}
+/**
+ * First candidate root with an on-screen region map frame; if the launcher lays the map out
+ * outside the reported viewport (different DPI/layout coordinates), fall back to the first root
+ * with a real map-sized frame instead of dropping the region identity.
+ */
+function pickRegionRoot(candidates, viewW, viewH) {
+    var fallback = null;
+    for (var i = 0; i < candidates.length; i += 1) {
+        var root = candidates[i];
+        if (!root || typeof root.getBoundingClientRect !== "function") {
+            continue;
+        }
+        var rect = null;
+        try {
+            rect = root.getBoundingClientRect();
+        }
+        catch (_e) {
+            rect = null;
+        }
+        if (rectInViewport(rect, viewW, viewH)) {
+            return { rect: rect, root: root };
+        }
+        if (!fallback && rectHasRegionMapSize(rect)) {
+            fallback = { rect: rect, root: root };
+        }
+    }
+    return fallback;
+}
+/**
+ * Keep the last reported region identity through `loading`; clear it on every other screen
+ * (city HUD, options, launcher, intro). Within `main.menu` the last context also survives a
+ * sync tick without a preview so the city-list path keeps its region identity.
+ */
+function shouldClearRegionContext(phase) {
+    return phase !== "main.menu" && phase !== "loading";
+}
+/** Whether the region actions slot may be shown for a UI phase (only the main-menu region view). */
+function shouldShowRegionActions(phase) {
+    return phase === "main.menu";
+}
+/**
+ * Outermost `.cWindow` element that frames the region map (never the full-screen root window),
+ * so the region actions slot can be mounted inside the visible window. A fixed body slot outlives
+ * the window and leaks onto the loading screen while the old window fades out.
+ */
+function findRegionWindowRoot(rootEl, viewW, viewH) {
+    if (!rootEl) {
+        return null;
+    }
+    var win = null;
+    var p = rootEl.parentElement;
+    while (p && p.parentElement && p.tagName !== "BODY") {
+        var cls = String(p.className || "");
+        if (cls.indexOf("cWindow") >= 0 && typeof p.getBoundingClientRect === "function") {
+            var r = p.getBoundingClientRect();
+            if (r && r.width >= 200 && r.height >= 150 && !(r.width >= viewW - 4 && r.height >= viewH - 4)) {
+                win = p;
+            }
+        }
+        p = p.parentElement;
+    }
+    return win;
+}
+/** Window-relative placement for the region actions trigger, clamped inside the window bounds. */
+function regionSlotPlacement(previewRect, windowRect) {
+    var left = Math.max(0, Math.min(Math.round(previewRect.right - 138 - windowRect.left), Math.max(0, Math.round(windowRect.width - 134))));
+    var top = Math.max(0, Math.min(Math.round(previewRect.bottom - 38 - windowRect.top), Math.max(0, Math.round(windowRect.height - 36))));
+    return { left: left, top: top };
+}
+/** Hide every region actions slot immediately (loading/other views) and drop its tile buttons. */
+function hideRegionActions(doc) {
+    if (!doc || !doc.querySelectorAll) {
+        return;
+    }
+    var slots = doc.querySelectorAll(".simoder-slot-region");
+    for (var i = 0; i < slots.length; i += 1) {
+        var el = slots[i];
+        if (el && el.style) {
+            el.style.display = "none";
+        }
+    }
+    var tiles = doc.querySelectorAll("[data-simoder-slot='region.tile.btn']");
+    for (var i = 0; i < tiles.length; i += 1) {
+        var el = tiles[i];
+        if (el && el.parentNode) {
+            el.parentNode.removeChild(el);
+        }
+    }
+}
+var REGION_STORAGE_KEY = "simoder.activeRegion.v1";
+/** Shared EAWebKit storage (all game views read the same `localStorage`). */
+function regionStorage() {
+    try {
+        return window.localStorage || null;
+    }
+    catch (_e) {
+        return null;
+    }
+}
+/** Persist the last region identity the player selected so another view can report it during load. */
+function rememberRegionContext(context) {
+    if (!context || !context.regionId) {
+        return;
+    }
+    var store = regionStorage();
+    if (!store) {
+        return;
+    }
+    try {
+        store.setItem(REGION_STORAGE_KEY, JSON.stringify({
+            regionId: String(context.regionId),
+            regionName: String(context.regionName || ""),
+            sandbox: !!context.sandbox,
+            templateName: context.templateName ? String(context.templateName) : null,
+            cityUids: context.cityUids || {},
+        }));
+    }
+    catch (_e) {
+        // Storage can be unavailable or full; the live host context remains authoritative.
+    }
+}
+/** Drop the persisted identity when the game returns to a non-game screen (launcher/intro). */
+function forgetRememberedRegionContext() {
+    var store = regionStorage();
+    if (!store) {
+        return;
+    }
+    try {
+        store.removeItem(REGION_STORAGE_KEY);
+    }
+    catch (_e) {
+        // Best effort only.
+    }
+}
+/** Last region identity persisted by the region view, or `null` when none was stored. */
+function readRememberedRegionContext() {
+    var store = regionStorage();
+    if (!store) {
+        return null;
+    }
+    try {
+        var raw = store.getItem(REGION_STORAGE_KEY);
+        if (!raw) {
+            return null;
+        }
+        var parsed = JSON.parse(raw);
+        if (!parsed || !parsed.regionId) {
+            return null;
+        }
+        return {
+            regionId: String(parsed.regionId),
+            regionName: String(parsed.regionName || ""),
+            sandbox: !!parsed.sandbox,
+            templateName: parsed.templateName ? String(parsed.templateName) : null,
+            cityUids: parsed.cityUids || {},
+        };
+    }
+    catch (_e) {
+        return null;
+    }
+}
+/** Longest region id carried in an action event value; bounds the host event queue and handler scan. */
+exports.REGION_ACTION_ID_MAX = 64;
+/** Longest region display name carried in an action event value. */
+exports.REGION_ACTION_NAME_MAX = 128;
+/** The only action whose event value carries region identity; `mods-ui.luau` parses it. */
+exports.OPEN_REGION_MODS_ACTION = "open_region_mods";
+/**
+ * Phases where the remembered region identity may stand in for a missing live context: the
+ * region-selection view (`main.menu`) and the loading document before live context is reported.
+ */
+function allowsRememberedRegionFallback(phase) {
+    return phase === "main.menu" || phase === "loading";
+}
+/** Last observed view phase of the calling document; empty when none has been observed yet. */
+function actionPhase(host) {
+    if (!host || typeof host !== "object") {
+        return "";
+    }
+    var phase = host.currentPhase || host.lastPhase;
+    return typeof phase === "string" ? phase : "";
+}
+/**
+ * Sanitize and bound one region payload field. Control characters become spaces, and quotes/
+ * backslashes are removed because the Luau handler scans the JSON with quoted-string patterns.
+ */
+function regionPayloadField(value, maxLength) {
+    var text = "";
+    try {
+        text = value === undefined || value === null ? "" : String(value);
+    }
+    catch (_e) {
+        return "";
+    }
+    var bounded = text
+        .replace(/[\u0000-\u001f\u007f]+/g, " ")
+        .replace(/["\\]/g, "")
+        .replace(/^\s+|\s+$/g, "")
+        .slice(0, maxLength);
+    if (bounded.length > 0) {
+        var last = bounded.charCodeAt(bounded.length - 1);
+        if (last >= 0xd800 && last <= 0xdbff) {
+            bounded = bounded.slice(0, -1);
+        }
+    }
+    return bounded.replace(/^\s+|\s+$/g, "");
+}
+/**
+ * Event value for a mods-ui button action.
+ *
+ * `open_region_mods` needs the selected region so the Mods UI opens that region's mod list instead
+ * of the `default` region. The live host context is authoritative in every view (Base sets it
+ * before the region slot is shown). The remembered `localStorage` identity is consulted only as a
+ * fallback in the region-selection (`main.menu`) and `loading` phases, where another EAWebKit
+ * document or a pre-report tick may have no live context yet; `ingame.options`/`ingame.*`,
+ * launcher/intro, app windows and any unknown phase never inherit it, so a stale remembered region
+ * cannot be emitted from a non-region view. Both fields are sanitized, bounded and encoded as
+ * compact JSON so an unusual name cannot break the handler's quoted-field scan. Every other action
+ * is independent of region context.
+ */
+function regionActionEventValue(host, action) {
+    if (String(action || "") !== exports.OPEN_REGION_MODS_ACTION) {
+        return null;
+    }
+    var live = host && host.activeRegionContext && typeof host.activeRegionContext === "object"
+        ? host.activeRegionContext
+        : null;
+    var liveUsable = !!(live && live.regionId !== undefined && live.regionId !== null && String(live.regionId) !== "");
+    var context = liveUsable ? live : null;
+    if (!context && allowsRememberedRegionFallback(actionPhase(host))) {
+        context = readRememberedRegionContext();
+    }
+    if (!context || context.regionId === undefined || context.regionId === null) {
+        return null;
+    }
+    var regionId = regionPayloadField(context.regionId, exports.REGION_ACTION_ID_MAX);
+    if (regionId === "") {
+        return null;
+    }
+    return JSON.stringify({
+        regionId: regionId,
+        regionName: regionPayloadField(context.regionName, exports.REGION_ACTION_NAME_MAX),
+    });
+}
+/**
+ * Whether a value is already a region context payload (for example the per-tile button JSON).
+ * The shared event writer keeps such explicit payloads verbatim instead of re-deriving them.
+ */
+function isRegionContextPayload(value) {
+    if (typeof value !== "string" || value.length < 15 || value.length > 4096 || value.indexOf("{\"regionId\":") !== 0) {
+        return false;
+    }
+    try {
+        var parsed = JSON.parse(value);
+        return !!parsed && typeof parsed === "object"
+            && typeof parsed.regionId === "string" && parsed.regionId !== "";
+    }
+    catch (_e) {
+        return false;
+    }
+}
+/**
+ * Region identity to report for a UI view that has no live preview of its own.
+ *
+ * During a city load the engine may select a different EAWebKit document (`WebKitPanel.html`,
+ * the loading/options panel) for sync ticks. That document keeps its own `window.__simoderUiHost`,
+ * so its `activeRegionContext` is empty, and its `simcity` exposes no launcher map; reporting
+ * `null` from it would make the host drop the active region right before the load dispatch reads
+ * the region alias. `mapFallback` lets the caller offer the live game map identity when
+ * available; otherwise the region view's last-selected identity is read from the shared
+ * `localStorage` that all EAWebKit documents see. Only the region view and the loading transition
+ * are covered — in the city HUD the context stays cleared as before, and non-game screens never
+ * inherit a stale map identity.
+ */
+function resolveReportedRegionContext(host, phase, mapFallback) {
+    if (host && host.activeRegionContext) {
+        return host.activeRegionContext;
+    }
+    if (phase !== "main.menu" && phase !== "loading" && phase !== "ingame.options") {
+        return null;
+    }
+    if (mapFallback) {
+        var live = mapFallback();
+        if (live) {
+            return live;
+        }
+    }
+    return readRememberedRegionContext();
+}
+  },
+  "./anchors/region-map-claim": function(exports, module, require) {
+"use strict";
+/**
+ * Claim routing for unclaimed region boxes in the launcher region map.
+ *
+ * The retail map selector checks `creatorId == mUserID` before `isClaimed`. Every box in an
+ * offline/custom region MetaData carries the local user as creator even when unclaimed, so an
+ * unclaimed box opens the "my city" popup (PLAY) and never offers Claim. Playing it fails with
+ * 102/10014, and a loaded unclaimed box leaves the region view without its city/player entry
+ * (JSError + stuck loading). Route unclaimed selections to the unclaimed-city popup instead.
+ *
+ * The wrapper delegates to the retail selector after temporarily hiding only the "my city"
+ * callback; retail keeps its own focus/coords preamble and falls through to the unclaimed
+ * callback because an unclaimed box never takes the claimed/visit branch.
+ */
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.resolveMyGamesHandler = resolveMyGamesHandler;
+exports.resolveMyGamesTab = resolveMyGamesTab;
+exports.isUnclaimedCity = isUnclaimedCity;
+exports.shouldRouteUnclaimedSelection = shouldRouteUnclaimedSelection;
+exports.installUnclaimedCitySelectionRouting = installUnclaimedCitySelectionRouting;
+exports.installRegionMapClaimRouting = installRegionMapClaimRouting;
+/** Resolve the launcher's My Games UI handler from either supported owner path. */
+function resolveMyGamesHandler(sim) {
+    if (!sim) {
+        return null;
+    }
+    return sim.gMyGamesUIHandler
+        || (sim.cLauncher3D && sim.cLauncher3D.mPanels && sim.cLauncher3D.mPanels.MY_GAMES_PANEL && sim.cLauncher3D.mPanels.MY_GAMES_PANEL.uiHandler)
+        || null;
+}
+/** Resolve one My Games tab, preferring the direct tab property and falling back to lookup helpers. */
 function resolveMyGamesTab(myGames, propName, tabKey) {
     if (!myGames) {
         return null;
@@ -965,15 +794,152 @@ function resolveMyGamesTab(myGames, propName, tabKey) {
     }
     if (typeof myGames.GetTab === "function") {
         try {
-            var t = myGames.GetTab(tabKey);
-            if (t) {
-                return t;
+            var tab = myGames.GetTab(tabKey);
+            if (tab) {
+                return tab;
             }
         }
         catch (_e) { }
     }
-    if (myGames.mTabs && myGames.mTabs[tabKey]) {
-        return myGames.mTabs[tabKey];
+    return myGames.mTabs && myGames.mTabs[tabKey] ? myGames.mTabs[tabKey] : null;
+}
+var ROUTING_FLAG = "__simoderUnclaimedCityRouting";
+/** Identifies this loaded bundle so a hot reload can replace an older wrapper on the prototype. */
+var BUNDLE_TOKEN = {};
+/** True when a region box is explicitly unclaimed (`false` or the retail string `"false"`). */
+function isUnclaimedCity(city) {
+    if (!city || typeof city !== "object") {
+        return false;
+    }
+    return city.isClaimed === false || city.isClaimed === "false";
+}
+/**
+ * Whether selecting `city` must open the unclaimed-city popup: the box is unclaimed, is not
+ * broken/abandoned (those popups keep their retail priority), and the map exposes the unclaimed
+ * selection callback.
+ */
+function shouldRouteUnclaimedSelection(map, city) {
+    if (!map || !isUnclaimedCity(city) || typeof map.mOnCitySelect !== "function") {
+        return false;
+    }
+    var isBroken = typeof map.IsBrokenCity === "function" && map.IsBrokenCity(city);
+    var isAbandoned = typeof map.IsAbandonedCity === "function" && map.IsAbandonedCity(city);
+    return !isBroken && !isAbandoned;
+}
+/** Call the retail selector with the own-city popup callback temporarily unavailable. */
+function selectThroughRetailUnclaimedBranch(map, original, city) {
+    var hadOwn = Object.prototype.hasOwnProperty.call(map, "mOnCityDetails");
+    var saved = map.mOnCityDetails;
+    map.mOnCityDetails = undefined;
+    try {
+        return original.call(map, city);
+    }
+    finally {
+        if (hadOwn) {
+            map.mOnCityDetails = saved;
+        }
+        else {
+            delete map.mOnCityDetails;
+        }
+    }
+}
+/**
+ * Wrap `SelectCity` so unclaimed boxes bypass the creator-before-claim branch. Idempotent per
+ * loaded bundle; a hot reload (`bundleToken`) replaces the previous wrapper while keeping the
+ * original retail method underneath.
+ */
+function installUnclaimedCitySelectionRouting(map, bundleToken) {
+    if (!map || typeof map.SelectCity !== "function") {
+        return false;
+    }
+    var token = bundleToken || BUNDLE_TOKEN;
+    var target = map.constructor && map.constructor.prototype && map.constructor.prototype.SelectCity === map.SelectCity
+        ? map.constructor.prototype
+        : map;
+    var existing = target[ROUTING_FLAG];
+    if (existing && existing.bundle === token && existing.wrapper === target.SelectCity) {
+        return false;
+    }
+    var original = existing && existing.wrapper === target.SelectCity ? existing.original : target.SelectCity;
+    var wrapper = function (city) {
+        if (shouldRouteUnclaimedSelection(this, city)) {
+            return selectThroughRetailUnclaimedBranch(this, original, city);
+        }
+        return original.call(this, city);
+    };
+    target.SelectCity = wrapper;
+    target[ROUTING_FLAG] = { bundle: token, original: original, wrapper: wrapper };
+    return true;
+}
+/** Patch the region maps exposed by the launcher, if they already exist. */
+function installRegionMapClaimRouting(sim, bundleToken) {
+    var myGames = resolveMyGamesHandler(sim);
+    if (!myGames) {
+        return false;
+    }
+    var tabs = [
+        resolveMyGamesTab(myGames, "mContinueTab", "CONTINUE_TAB"),
+        resolveMyGamesTab(myGames, "mCreateTab", "CREATE_TAB"),
+    ];
+    var installed = false;
+    for (var i = 0; i < tabs.length; i += 1) {
+        var map = tabs[i] && tabs[i].mOverviewMap;
+        if (map && installUnclaimedCitySelectionRouting(map, bundleToken)) {
+            installed = true;
+        }
+    }
+    return installed;
+}
+  },
+  "./anchors/region-view": function(exports, module, require) {
+"use strict";
+/**
+ * Region view (`MY_GAMES_PANEL`) preview & region-tile anchoring for `region.actions`.
+ * Keeps `region.actions` hidden when no region preview/grid is active.
+ */
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.findLiveRegionContext = findLiveRegionContext;
+exports.findActiveRegionPreview = findActiveRegionPreview;
+exports.clearRegionTileButtons = clearRegionTileButtons;
+exports.syncRegionTileButtons = syncRegionTileButtons;
+exports.resolveActiveCityUid = resolveActiveCityUid;
+exports.positionRegionSlot = positionRegionSlot;
+var scrui_adapter_1 = require("../scrui-adapter");
+var region_context_1 = require("./region-context");
+var region_map_claim_1 = require("./region-map-claim");
+/**
+ * Live region identity from the game's map data, independent of any DOM preview in this view.
+ *
+ * Used when a sync tick lands in another EAWebKit document (for example the loading panel)
+ * that has the game map data but no region preview root to position.
+ */
+function findLiveRegionContext() {
+    var sim = window.simcity;
+    if (!sim) {
+        return null;
+    }
+    var myGames = (0, region_map_claim_1.resolveMyGamesHandler)(sim);
+    if (!myGames) {
+        return null;
+    }
+    var tabs = [
+        (0, region_map_claim_1.resolveMyGamesTab)(myGames, "mContinueTab", "CONTINUE_TAB"),
+        (0, region_map_claim_1.resolveMyGamesTab)(myGames, "mCreateTab", "CREATE_TAB"),
+    ];
+    for (var i = 0; i < tabs.length; i += 1) {
+        var tab = tabs[i];
+        var map = tab && tab.mOverviewMap;
+        var reg = map && map.mRegionData;
+        if (!reg || !reg.id) {
+            continue;
+        }
+        return {
+            regionId: String(reg.id),
+            regionName: String(reg.name || ""),
+            sandbox: !!(reg.sandbox === true || reg.sandbox === "true"),
+            templateName: (0, region_context_1.regionTemplateName)(reg),
+            cityUids: (0, region_context_1.mapCityUids)(reg),
+        };
     }
     return null;
 }
@@ -984,15 +950,14 @@ function findActiveRegionPreview(doc) {
     }
     var viewH = window.innerHeight || (doc.documentElement && doc.documentElement.clientHeight) || 720;
     var viewW = window.innerWidth || (doc.documentElement && doc.documentElement.clientWidth) || 1280;
-    var myGames = sim.gMyGamesUIHandler ||
-        (sim.cLauncher3D && sim.cLauncher3D.mPanels && sim.cLauncher3D.mPanels.MY_GAMES_PANEL && sim.cLauncher3D.mPanels.MY_GAMES_PANEL.uiHandler);
+    var myGames = (0, region_map_claim_1.resolveMyGamesHandler)(sim);
     if (!myGames) {
         return null;
     }
     var mgr = (0, scrui_adapter_1.getUiManager)();
     var tabs = [
-        resolveMyGamesTab(myGames, "mContinueTab", "CONTINUE_TAB"),
-        resolveMyGamesTab(myGames, "mCreateTab", "CREATE_TAB"),
+        (0, region_map_claim_1.resolveMyGamesTab)(myGames, "mContinueTab", "CONTINUE_TAB"),
+        (0, region_map_claim_1.resolveMyGamesTab)(myGames, "mCreateTab", "CREATE_TAB"),
     ];
     for (var i = 0; i < tabs.length; i += 1) {
         var tab = tabs[i];
@@ -1004,31 +969,42 @@ function findActiveRegionPreview(doc) {
         if (!reg.id) {
             continue;
         }
+        var mapWin = null;
         if (i === 0 && mgr && typeof mgr.FindControlByID === "function") {
-            var mapWin = mgr.FindControlByID(237389748);
+            mapWin = mgr.FindControlByID(237389748);
             if (mapWin && typeof mapWin.GetAbsoluteVisibility === "function" && !mapWin.GetAbsoluteVisibility()) {
                 continue;
             }
         }
-        var rootEl = mapCtrl.mRootElement ||
-            (mapCtrl.mRootLayout && mapCtrl.mRootLayout.mRootElement) ||
-            (mapCtrl.mParentControl && mapCtrl.mParentControl.mRootElement);
-        if (!rootEl && i === 0 && mgr && typeof mgr.FindControlByID === "function") {
-            var regMapCtrl = mgr.FindControlByID(237586561);
-            rootEl = regMapCtrl ? regMapCtrl.mRootElement : null;
+        // The launcher draws the region map inside a parent layout; the map controller has no
+        // own root element and the legacy control 237586561 is a hidden template. Check every
+        // known root (skipping controls explicitly marked hidden) and keep the first one whose
+        // rect is the visible map frame. `regionDetails` is read once by positionRegionSlot.
+        var candidates = [
+            (0, region_context_1.mapRootCandidate)(mapCtrl.mParentLayout),
+            (0, region_context_1.mapRootCandidate)(mapCtrl.mParentDivObj),
+            (0, region_context_1.mapRootCandidate)(mapCtrl),
+            mapCtrl.mRootLayout && (0, region_context_1.mapRootCandidate)(mapCtrl.mRootLayout),
+            (0, region_context_1.mapRootCandidate)(mapCtrl.mParentControl),
+        ];
+        if (i === 0 && mgr && typeof mgr.FindControlByID === "function") {
+            candidates.push((0, region_context_1.mapRootCandidate)(mgr.FindControlByID(237586561)));
+            if (mapWin) {
+                candidates.push((0, region_context_1.mapRootCandidate)(mapWin));
+            }
         }
-        if (!rootEl || typeof rootEl.getBoundingClientRect !== "function") {
-            continue;
-        }
-        var rect = rootEl.getBoundingClientRect();
-        if (!rect || rect.width < 180 || rect.height < 120 || rect.right > viewW + 4 || rect.bottom > viewH + 4 || rect.left < 0 || rect.top < 0) {
+        var picked = (0, region_context_1.pickRegionRoot)(candidates, viewW, viewH);
+        if (!picked) {
             continue;
         }
         return {
-            rect: rect,
+            rect: picked.rect,
+            windowEl: (0, region_context_1.findRegionWindowRoot)(picked.root, viewW, viewH),
             regionId: String(reg.id),
             regionName: String(reg.name || ""),
             sandbox: !!(reg.sandbox === true || reg.sandbox === "true"),
+            templateName: (0, region_context_1.regionTemplateName)(reg),
+            cityUids: (0, region_context_1.mapCityUids)(reg),
             viewW: viewW,
             viewH: viewH,
         };
@@ -1055,9 +1031,8 @@ function syncRegionTileButtons(host, doc, container) {
     var mgr = (0, scrui_adapter_1.getUiManager)();
     var gridWin = mgr && typeof mgr.FindControlByID === "function" ? mgr.FindControlByID(237389708) : null;
     var gridVisible = gridWin && (typeof gridWin.GetAbsoluteVisibility === "function" ? !!gridWin.GetAbsoluteVisibility() : gridWin.mIsVisible === true);
-    var myGames = sim.gMyGamesUIHandler ||
-        (sim.cLauncher3D && sim.cLauncher3D.mPanels && sim.cLauncher3D.mPanels.MY_GAMES_PANEL && sim.cLauncher3D.mPanels.MY_GAMES_PANEL.uiHandler);
-    var contTab = resolveMyGamesTab(myGames, "mContinueTab", "CONTINUE_TAB");
+    var myGames = (0, region_map_claim_1.resolveMyGamesHandler)(sim);
+    var contTab = (0, region_map_claim_1.resolveMyGamesTab)(myGames, "mContinueTab", "CONTINUE_TAB");
     var cacheRegs = sim.cLauncher3D && sim.cLauncher3D.mDataCache && sim.cLauncher3D.mDataCache.mUserRegions && sim.cLauncher3D.mDataCache.mUserRegions.regions
         ? sim.cLauncher3D.mDataCache.mUserRegions.regions
         : null;
@@ -1130,385 +1105,676 @@ function syncRegionTileButtons(host, doc, container) {
         }
     }
 }
-function positionRegionSlot(host, doc, container) {
+/**
+ * Region template name and box -> city slot map from the same `RequestGameData` channel the
+ * DevTool uses.
+ *
+ * `GetRegionDetails/<regionId>` repeats the canonical template key on the region root
+ * (`template.name` / `templateName` / `regionTemplateName`) and on `boxes[0]`; display names
+ * such as `template.localizedName` or the region's own `name` are never template keys.
+ * `boxes[].id` is the box the player selects and `boxes[].uid` is the city slot whose save
+ * directory (`<regionId>/<cityUid>/`) Simoder adopts an environment from.
+ */
+function regionDetails(regionId) {
+    try {
+        var sim = window.simcity;
+        var client = sim && sim.Client;
+        if (!client || typeof client.RequestGameData !== "function") {
+            return null;
+        }
+        var details = client.RequestGameData("GetRegionDetails/" + regionId);
+        if (!details) {
+            return null;
+        }
+        var firstBox = details.boxes && details.boxes.length > 0 ? details.boxes[0] : null;
+        return {
+            templateName: (0, region_context_1.regionTemplateName)(details) || (0, region_context_1.regionTemplateName)(firstBox),
+            cityUids: (0, region_context_1.mapCityUids)(details),
+        };
+    }
+    catch (_e) {
+        return null;
+    }
+}
+/**
+ * Read one `gSessionManager` target from the game page.
+ *
+ * `mRegionTarget` and `mBoxTarget` are strings set when the player picks a region or a city in it.
+ * `"0"` means "nothing selected yet" and is reported as absent, as is an empty string or a
+ * missing session manager.
+ */
+function sessionTarget(name) {
+    try {
+        var sim = window.simcity;
+        var manager = sim && sim.gSessionManager;
+        var value = manager ? manager[name] : null;
+        if (typeof value !== "string") {
+            return null;
+        }
+        var trimmed = value.replace(/^\s+|\s+$/g, "");
+        return trimmed === "" || trimmed === "0" ? null : trimmed;
+    }
+    catch (_e) {
+        return null;
+    }
+}
+/**
+ * City slot (`uid`) of the city the player is entering, or `null` while it is unknown.
+ *
+ * The selection is only trusted when `mRegionTarget` still names the region whose `boxes[]`
+ * produced the cached map; a different region's boxes cannot identify this region's city. The
+ * lookup is therefore absent — not guessed — before the player picks a city, when the region
+ * details never loaded, and while the session still reports `"0"`.
+ */
+function resolveActiveCityUid(context) {
+    if (!context || !context.cityUids) {
+        return null;
+    }
+    var regionTarget = sessionTarget("mRegionTarget");
+    var boxTarget = sessionTarget("mBoxTarget");
+    if (!regionTarget || !boxTarget || regionTarget !== String(context.regionId)) {
+        return null;
+    }
+    var uid = context.cityUids[boxTarget];
+    return typeof uid === "string" && uid !== "" ? uid : null;
+}
+function positionRegionSlot(host, doc, container, viewName) {
+    if (viewName && !(0, region_context_1.shouldShowRegionActions)(viewName)) {
+        container.style.display = "none";
+        (0, region_context_1.hideRegionActions)(doc);
+        return;
+    }
     syncRegionTileButtons(host, doc, container);
     var preview = findActiveRegionPreview(doc);
     if (!preview) {
+        // Keep the last known region context: the city list is not always rendered as a region
+        // preview, and dropping the context would make Simoder forget which region the player is
+        // entering — the template name and the selected box's city slot are what it uses to
+        // resolve a city environment.
         container.style.display = "none";
-        host.activeRegionContext = null;
         return;
     }
+    var details = regionDetails(preview.regionId);
+    var previous = host.activeRegionContext;
+    var sameRegion = !!(previous && previous.regionId === preview.regionId);
+    var cityUids = (0, region_context_1.mergeCityUids)(sameRegion ? previous.cityUids : null, details ? details.cityUids : null, preview.cityUids);
+    var templateName = (details ? details.templateName : null) ||
+        preview.templateName ||
+        (sameRegion && previous.templateName ? previous.templateName : null);
     host.activeRegionContext = {
         regionId: preview.regionId,
         regionName: preview.regionName,
         sandbox: preview.sandbox,
+        templateName: templateName || null,
+        cityUids: cityUids,
     };
     container.style.display = "block";
-    container.style.left = Math.round(preview.rect.right - 138) + "px";
-    container.style.top = Math.round(preview.rect.bottom - 38) + "px";
-    container.style.right = "auto";
-    container.style.bottom = "auto";
+    if (preview.windowEl) {
+        if (container.parentNode !== preview.windowEl) {
+            preview.windowEl.appendChild(container);
+        }
+        var wr = preview.windowEl.getBoundingClientRect();
+        var pos = (0, region_context_1.regionSlotPlacement)(preview.rect, wr);
+        container.style.position = "absolute";
+        container.style.left = pos.left + "px";
+        container.style.top = pos.top + "px";
+        container.style.right = "auto";
+        container.style.bottom = "auto";
+        container.style.zIndex = "20";
+    }
+    else {
+        if (container.parentNode !== doc.body) {
+            doc.body.appendChild(container);
+        }
+        container.style.position = "fixed";
+        container.style.left = Math.round(preview.rect.right - 138) + "px";
+        container.style.top = Math.round(preview.rect.bottom - 38) + "px";
+        container.style.right = "auto";
+        container.style.bottom = "auto";
+        container.style.zIndex = "99982";
+    }
 }
 var patch_events_1 = require("../patch-events");
   },
-  "./anchors/vanilla-clone": function(exports, module, require) {
+  "./anchors/scrui-target": function(exports, module, require) {
 "use strict";
 /**
- * Shared ES5 helpers for cloning and binding native `scrui` buttons in-place
- * without storing game assets or styles in source.
+ * Patch descriptor, universal target resolution and template inheritance for the `scrui`
+ * patching framework.
+ *
+ * A patch may target a native panel by:
+ * - `control:<controlID>` — the native control with that `controlID`,
+ * - `layout:<layoutRef>` / `layout:<layoutRef>#<controlID>` — a declarative layout reference,
+ * - a backward-compatible slot alias (`ingame.options` / `main.menu` + `menu.actions`).
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.isSimoderNode = isSimoderNode;
-exports.isCtrlVisible = isCtrlVisible;
-exports.containsCtrl = containsCtrl;
-exports.getCtrlLocalPos = getCtrlLocalPos;
-exports.extractTriggerLabelAndBadge = extractTriggerLabelAndBadge;
-exports.populateVanillaCloneContent = populateVanillaCloneContent;
-exports.resolveHoverGrowSpec = resolveHoverGrowSpec;
-exports.animateCloneScale = animateCloneScale;
-exports.bindVanillaButtonClone = bindVanillaButtonClone;
-var scrui_adapter_1 = require("../scrui-adapter");
-function isSimoderNode(el) {
-    var cur = el;
-    while (cur && cur.getAttribute) {
-        if (cur.getAttribute("data-simoder-slot") || (cur.id && cur.id.indexOf("simoder-") === 0)) {
-            return true;
-        }
-        cur = cur.parentNode;
-    }
-    return false;
-}
-function isCtrlVisible(ctrl) {
-    if (!ctrl) {
-        return false;
-    }
-    if (typeof ctrl.GetAbsoluteVisibility === "function") {
-        return !!ctrl.GetAbsoluteVisibility();
-    }
-    return ctrl.mIsVisible !== false;
-}
-function containsCtrl(root, target) {
-    if (!root || !target) {
-        return false;
-    }
-    if (typeof root.ContainsControl === "function") {
-        return !!root.ContainsControl(target);
-    }
-    var cur = target;
-    while (cur) {
-        if (cur === root) {
-            return true;
-        }
-        cur = cur.mParentControl;
-    }
-    return false;
-}
-function getCtrlLocalPos(ctrl) {
-    if (!ctrl) {
-        return [0, 0];
-    }
-    if (typeof ctrl.GetAbsolutePosition === "function") {
-        try {
-            var p = ctrl.GetAbsolutePosition();
-            if (p && p.length >= 2 && isFinite(p[0]) && isFinite(p[1])) {
-                return [p[0], p[1]];
-            }
-        }
-        catch (_e) { }
-    }
-    return [Number(ctrl.mLeft || 0), Number(ctrl.mTop || 0)];
-}
-function extractTriggerLabelAndBadge(btn, defaultLabel) {
-    if (btn && typeof btn.__simoderTriggerLabel === "string") {
-        var directLabel = String(btn.__simoderTriggerLabel).replace(/^\s+|\s+$/g, "") || defaultLabel;
-        var directBadge = typeof btn.__simoderTriggerBadge === "string" ? String(btn.__simoderTriggerBadge) : "";
-        return { label: directLabel, badge: directBadge };
-    }
-    var labelText = "";
-    var badgeText = "";
-    for (var ci = 0; ci < btn.childNodes.length; ci += 1) {
-        var ch = btn.childNodes[ci];
-        if (ch.nodeType === 1 && ch.className && String(ch.className).indexOf("simoder-badge") !== -1) {
-            badgeText = ch.textContent ? String(ch.textContent) : "";
-        }
-        else if (ch.textContent) {
-            labelText += String(ch.textContent);
-        }
-    }
-    labelText = labelText.replace(/^\s+|\s+$/g, "") || defaultLabel;
-    return { label: labelText, badge: badgeText };
-}
-function populateVanillaCloneContent(doc, clone, labelText, badgeText) {
-    var stripIds = function (node) {
-        if (!node || node.nodeType !== 1) {
-            return;
-        }
-        if (node.removeAttribute) {
-            node.removeAttribute("id");
-        }
-        for (var k = 0; k < node.childNodes.length; k += 1) {
-            stripIds(node.childNodes[k]);
-        }
-    };
-    stripIds(clone);
-    var replacedLabel = false;
-    var replaceText = function (node) {
-        if (!node) {
-            return;
-        }
-        if (node.nodeType === 3) {
-            var trimmed = String(node.nodeValue || "").replace(/^\s+|\s+$/g, "");
-            if (trimmed.length > 0) {
-                node.nodeValue = replacedLabel ? "" : labelText;
-                replacedLabel = true;
-            }
-            return;
-        }
-        for (var k = 0; k < node.childNodes.length; k += 1) {
-            replaceText(node.childNodes[k]);
-        }
-    };
-    replaceText(clone);
-    if (badgeText) {
-        var badgeEl = doc.createElement("span");
-        badgeEl.className = "simoder-badge";
-        badgeEl.textContent = badgeText;
-        if (badgeEl.style) {
-            badgeEl.style.position = "absolute";
-            badgeEl.style.top = "2px";
-            badgeEl.style.right = "12px";
-            badgeEl.style.zIndex = "5";
-        }
-        clone.appendChild(badgeEl);
-    }
-}
-function clampNum(v, lo, hi) {
-    return v < lo ? lo : v > hi ? hi : v;
-}
-function extractGrowFromAnimations(anims, templateCtrl) {
-    if (!Array.isArray(anims)) {
-        return null;
-    }
-    for (var i = 0; i < anims.length; i += 1) {
-        var anim = anims[i];
-        if (!anim || !Array.isArray(anim.mControlTimelines)) {
-            continue;
-        }
-        var tt = anim.mTriggerType;
-        if (tt !== 3 && tt !== 16 && !(typeof tt === "number" && tt >= 1024)) {
-            continue;
-        }
-        for (var ti = 0; ti < anim.mControlTimelines.length; ti += 1) {
-            var tl = anim.mControlTimelines[ti];
-            if (!tl || !Array.isArray(tl.mPropertyTimelines)) {
-                continue;
-            }
-            for (var pi = 0; pi < tl.mPropertyTimelines.length; pi += 1) {
-                var pt = tl.mPropertyTimelines[pi];
-                if (!pt || !Array.isArray(pt.mKeyFrames) || pt.mKeyFrames.length < 2) {
-                    continue;
-                }
-                var targetCtrl = tl.mAnimatedControl;
-                if (typeof pt.IsExposedProperty === "function" && pt.IsExposedProperty() && typeof pt.GetExposedProperty === "function") {
-                    try {
-                        var exp = pt.GetExposedProperty();
-                        if (exp && exp.mControl) {
-                            targetCtrl = exp.mControl;
-                        }
-                    }
-                    catch (_e) { }
-                }
-                if (templateCtrl && targetCtrl && targetCtrl !== templateCtrl) {
-                    continue;
-                }
-                var propId = String(pt.mPropertyID || "");
-                var propName = pt.mPropertyData && pt.mPropertyData.mName ? String(pt.mPropertyData.mName) : "";
-                var firstVal = Number(pt.mKeyFrames[0].mValue);
-                var lastVal = Number(pt.mKeyFrames[pt.mKeyFrames.length - 1].mValue);
-                var rawDur = typeof anim.GetDurationMS === "function" ? Number(anim.GetDurationMS() || 110) : 110;
-                var durationMs = clampNum(isNaN(rawDur) ? 110 : rawDur, 60, 260);
-                if ((propId === "controlScale" || propName === "Scale") && lastVal > 1.005 && lastVal <= 1.2) {
-                    return { hoverScale: lastVal, downScale: 0.99, durationMs: durationMs };
-                }
-                if ((propId === "controlWidth" || propName === "Width") && firstVal > 0 && lastVal > firstVal) {
-                    var ratio = clampNum(lastVal / firstVal, 1.01, 1.15);
-                    return { hoverScale: ratio, downScale: 0.99, durationMs: durationMs };
-                }
-            }
+exports.SLOT_ALIASES = void 0;
+exports.resolveSlotAlias = resolveSlotAlias;
+exports.parseTarget = parseTarget;
+exports.isNativeChromePatch = isNativeChromePatch;
+exports.isInsertOp = isInsertOp;
+exports.orderPatches = orderPatches;
+exports.detectRowGap = detectRowGap;
+exports.findLayoutPathForTree = findLayoutPathForTree;
+exports.findTreeNodeByControlId = findTreeNodeByControlId;
+exports.findTreeNodeParent = findTreeNodeParent;
+exports.findTreeNodeByStyleClass = findTreeNodeByStyleClass;
+exports.cloneTree = cloneTree;
+exports.nextTreeInstanceId = nextTreeInstanceId;
+exports.resolveTemplateDefinition = resolveTemplateDefinition;
+exports.sanitizeTemplateDefinition = sanitizeTemplateDefinition;
+exports.applyTemplateLabel = applyTemplateLabel;
+exports.applyTemplateOverrides = applyTemplateOverrides;
+var scrui_utils_1 = require("../scrui-utils");
+/** @summary Anchor a legacy slot patch to its native ESC/main-menu control. */
+exports.SLOT_ALIASES = [
+    {
+        view: "ingame.options",
+        slot: "menu.actions",
+        targetControlId: 212665064,
+        templateControlId: 212665064,
+        defaultLayoutRef: "Layouts/GlobalUI2.js#212665064",
+        rowGap: 6,
+        defaultOp: "insert_after",
+    },
+    {
+        view: "main.menu",
+        slot: "menu.actions",
+        containerControlId: 241896001,
+        targetClassName: "FE_MainMenu_ButtonContainer",
+        templateControlId: 237051648,
+        defaultLayoutRef: "0x4C4E6600#237051648",
+        rowGap: -12,
+        defaultOp: "append",
+    },
+];
+/** @summary Operations that create native controls inside a `scrui` container. */
+var INSERT_OPS = ["prepend", "append", "insert_before", "insert_after"];
+/** @summary Operations handled by the native `scrui` patcher. */
+var NATIVE_OPS = ["prepend", "append", "insert_before", "insert_after", "replace", "remove", "modify_props"];
+/** @summary Find the alias for a legacy view/slot pair, if one is registered. */
+function resolveSlotAlias(patch) {
+    var slot = patch.slot || "menu.actions";
+    for (var i = 0; i < exports.SLOT_ALIASES.length; i += 1) {
+        var alias = exports.SLOT_ALIASES[i];
+        if (patch.view === alias.view && slot === alias.slot) {
+            return alias;
         }
     }
     return null;
 }
-function resolveHoverGrowSpec(templateCtrl) {
-    var fallback = { hoverScale: 1.04, downScale: 0.99, durationMs: 110 };
-    if (!templateCtrl) {
-        return fallback;
+/** @summary Parse a `control:` or `layout:` target specification. */
+function parseTarget(target) {
+    if (!target || typeof target !== "string") {
+        return null;
     }
-    var direct = extractGrowFromAnimations(templateCtrl.mTriggeredAnimations, templateCtrl);
-    if (direct) {
-        return direct;
+    if (target.indexOf("control:") === 0) {
+        var n = Number(target.slice(8));
+        return { kind: "control", controlId: isFinite(n) ? n : null, layoutRef: "" };
     }
-    if (typeof templateCtrl.GetParentLayout === "function") {
-        try {
-            var layout = templateCtrl.GetParentLayout();
-            if (layout) {
-                var fromLayout = extractGrowFromAnimations(layout.mTriggeredAnimations, templateCtrl) ||
-                    extractGrowFromAnimations(layout.mAnimations, templateCtrl);
-                if (fromLayout) {
-                    return fromLayout;
+    if (target.indexOf("layout:") === 0) {
+        var raw = target.slice(7);
+        var hashIdx = raw.lastIndexOf("#");
+        if (hashIdx === -1) {
+            return { kind: "layout", controlId: null, layoutRef: raw };
+        }
+        var n = Number(raw.slice(hashIdx + 1));
+        return { kind: "layout", controlId: isFinite(n) ? n : null, layoutRef: raw.slice(0, hashIdx) };
+    }
+    return null;
+}
+/** @summary Report whether a patch installs or edits real game controls. */
+function isNativeChromePatch(patch) {
+    if (!patch) {
+        return false;
+    }
+    if (!patch.node && patch.op !== "remove") {
+        return false;
+    }
+    var slot = patch.slot || "";
+    var op = String(patch.op || "append");
+    if (slot === "menu.actions" && (patch.view === "ingame.options" || patch.view === "main.menu")) {
+        return true;
+    }
+    if (NATIVE_OPS.indexOf(op) === -1) {
+        return false;
+    }
+    if (parseTarget(patch.target) !== null) {
+        return true;
+    }
+    // Sibling-ordering operations decorate another native patch by its patch id.
+    return slot === "menu.actions" && (op === "insert_before" || op === "insert_after") && !!patch.target;
+}
+/** @summary Report whether an operation inserts a new native control. */
+function isInsertOp(op) {
+    return INSERT_OPS.indexOf(String(op || "")) !== -1;
+}
+/** @summary Order patches deterministically by priority and splice operations. */
+function orderPatches(patches, defaultOp) {
+    var indexed = [];
+    for (var i = 0; i < patches.length; i += 1) {
+        indexed.push({ patch: patches[i], index: i });
+    }
+    indexed.sort(function (a, b) {
+        var delta = Number(a.patch.priority || 0) - Number(b.patch.priority || 0);
+        return delta !== 0 ? delta : a.index - b.index;
+    });
+    var sorted = [];
+    for (var i = 0; i < indexed.length; i += 1) {
+        sorted.push(indexed[i].patch);
+    }
+    var ordered = [];
+    for (var i = 0; i < sorted.length; i += 1) {
+        var patch = sorted[i];
+        var op = patch.op || defaultOp;
+        if (op === "prepend") {
+            ordered.unshift(patch);
+            continue;
+        }
+        if ((op === "insert_before" || op === "insert_after") && patch.target) {
+            var matchIdx = -1;
+            for (var j = 0; j < ordered.length; j += 1) {
+                var candidate = ordered[j];
+                if (candidate.patchId === patch.target || (candidate.node && candidate.node.id === patch.target)) {
+                    matchIdx = j;
+                    break;
                 }
             }
+            if (matchIdx !== -1) {
+                ordered.splice(op === "insert_after" ? matchIdx + 1 : matchIdx, 0, patch);
+                continue;
+            }
         }
-        catch (_e) { }
+        ordered.push(patch);
+    }
+    return ordered;
+}
+/** @summary Derive the row gap from a sorted list of `{top,height}` sibling boxes. */
+function detectRowGap(boxes, fallback) {
+    if (boxes.length < 2) {
+        return fallback;
+    }
+    var sorted = boxes.slice().sort(function (a, b) {
+        return a.top - b.top;
+    });
+    if (sorted[1].top - sorted[0].top < 16) {
+        return fallback;
+    }
+    var gap = Math.round((sorted[1].top - (sorted[0].top + sorted[0].height)) * 10) / 10;
+    if (gap >= -24 && gap <= 48) {
+        return gap;
     }
     return fallback;
 }
-function applyCloneScale(el, s) {
-    if (!el || !el.style) {
-        return;
+/** @summary Resolve the layout path whose cached/declared tree is the given object. */
+function findLayoutPathForTree(host, tree) {
+    if (!tree || typeof tree !== "object") {
+        return "";
     }
-    var tf = Math.abs(s - 1) < 0.002 ? "" : "scale(" + s.toFixed(3) + ")";
-    el.style.webkitTransform = tf;
-    el.style.WebkitTransform = tf;
-    el.style.transform = tf;
-    el.style.zIndex = s > 1.002 ? "5" : (el.__simoderBaseZIndex || "auto");
-    el.__simoderCurScale = s;
+    var layouts = (host && host.gameLayouts) || {};
+    var keys = Object.keys(layouts);
+    for (var i = 0; i < keys.length; i += 1) {
+        if (layouts[keys[i]] === tree) {
+            return keys[i];
+        }
+    }
+    var scrui = (0, scrui_utils_1.getScrui)();
+    var cached = scrui && scrui.gUIManager ? scrui.gUIManager.mCachedLayouts : null;
+    if (cached && typeof cached === "object") {
+        var cacheKeys = Object.keys(cached);
+        for (var i = 0; i < cacheKeys.length; i += 1) {
+            if (cached[cacheKeys[i]] === tree) {
+                return cacheKeys[i];
+            }
+        }
+    }
+    return "";
 }
-function animateCloneScale(clone, targetScale, durationMs) {
-    if (!clone) {
-        return;
+/** @summary Depth-first search for a raw layout node by native `controlID`. */
+function findTreeNodeByControlId(root, controlId) {
+    if (!root || typeof root !== "object" || !isFinite(controlId)) {
+        return null;
     }
-    if (clone.__simoderScaleTimer && typeof clearInterval === "function") {
-        clearInterval(clone.__simoderScaleTimer);
-        clone.__simoderScaleTimer = null;
+    if (Number(root.controlID) === controlId) {
+        return root;
     }
-    var startScale = typeof clone.__simoderCurScale === "number" ? clone.__simoderCurScale : 1;
-    if (Math.abs(targetScale - startScale) < 0.001 || typeof setInterval !== "function" || durationMs <= 16) {
-        applyCloneScale(clone, targetScale);
-        return;
-    }
-    var startTime = Date.now();
-    clone.__simoderScaleTimer = setInterval(function () {
-        if (!clone.parentNode) {
-            if (clone.__simoderScaleTimer && typeof clearInterval === "function") {
-                clearInterval(clone.__simoderScaleTimer);
-                clone.__simoderScaleTimer = null;
-            }
-            return;
+    var children = Array.isArray(root.children) ? root.children : [];
+    for (var i = 0; i < children.length; i += 1) {
+        var found = findTreeNodeByControlId(children[i], controlId);
+        if (found) {
+            return found;
         }
-        var elapsed = Date.now() - startTime;
-        var t = Math.min(1, Math.max(0, elapsed / durationMs));
-        var eased = 1 - (1 - t) * (1 - t);
-        var cur = startScale + (targetScale - startScale) * eased;
-        applyCloneScale(clone, cur);
-        if (t >= 1 && clone.__simoderScaleTimer && typeof clearInterval === "function") {
-            clearInterval(clone.__simoderScaleTimer);
-            clone.__simoderScaleTimer = null;
-        }
-    }, 16);
+    }
+    return null;
 }
-function bindVanillaButtonClone(clone, templateCtrl, triggerBtn, enableHoverGrow) {
-    var dType = templateCtrl.mDrawableType;
-    var styles = templateCtrl.mStyleList;
-    var stateClasses = ["cButtonNormal", "cButtonRollover", "cButtonDown", "cButtonDisabled"];
-    var grow = enableHoverGrow === true ? resolveHoverGrowSpec(templateCtrl) : null;
-    if (clone && clone.style) {
-        clone.style.outline = "none";
+/** @summary Find the raw layout parent node of a descendant node. */
+function findTreeNodeParent(root, target) {
+    if (!root || !target) {
+        return null;
     }
-    var applyState = function (stateIndex) {
-        var stCls = stateClasses[stateIndex] || "cButtonNormal";
-        if (dType !== 1 && clone.className) {
-            var clsStr = String(clone.className).replace(/\bcButton(Normal|Rollover|Down|Disabled)\b/g, stCls);
-            if (clsStr.indexOf(stCls) === -1) {
-                clsStr += " " + stCls;
-            }
-            clone.className = clsStr;
+    var children = Array.isArray(root.children) ? root.children : [];
+    for (var i = 0; i < children.length; i += 1) {
+        if (children[i] === target) {
+            return root;
         }
-        if (!styles || styles.length <= stateIndex || !styles[stateIndex]) {
-            return;
+        var found = findTreeNodeParent(children[i], target);
+        if (found) {
+            return found;
         }
-        var st = String(styles[stateIndex]);
-        if (dType === 1) {
-            clone.className = st;
-            return;
+    }
+    return null;
+}
+/** @summary Find a raw layout node whose drawable style list contains a CSS class. */
+function findTreeNodeByStyleClass(root, className) {
+    if (!root || typeof root !== "object" || !className) {
+        return null;
+    }
+    var drawable = root.drawable || {};
+    var styles = drawable.cssStyles || drawable.nineSliceStyles || drawable.images || [];
+    for (var i = 0; i < styles.length; i += 1) {
+        if (String(styles[i]).indexOf(className) !== -1) {
+            return root;
         }
-        var updatedImg = false;
-        for (var k = 0; k < clone.childNodes.length; k += 1) {
-            var chNode = clone.childNodes[k];
-            if (!chNode || chNode.nodeType !== 1) {
-                continue;
-            }
-            if (chNode.tagName === "IMG") {
-                chNode.src = st;
-                updatedImg = true;
-            }
-            else if (dType === 2 && chNode.className) {
-                var cls = String(chNode.className);
-                if (cls.indexOf("pin") === 0) {
-                    var spaceIdx = cls.indexOf(" ");
-                    chNode.className = (spaceIdx !== -1 ? cls.slice(0, spaceIdx) : cls) + " " + st;
+    }
+    var children = Array.isArray(root.children) ? root.children : [];
+    for (var i = 0; i < children.length; i += 1) {
+        var found = findTreeNodeByStyleClass(children[i], className);
+        if (found) {
+            return found;
+        }
+    }
+    return null;
+}
+/** @summary Clone a raw layout/template tree for mutation. */
+function cloneTree(tree) {
+    return tree ? JSON.parse(JSON.stringify(tree)) : null;
+}
+/** @summary Next unused `instanceID` inside a raw layout tree. */
+function nextTreeInstanceId(tree, start) {
+    var maxId = Math.max(0, Math.floor(start));
+    var queue = tree ? [tree] : [];
+    while (queue.length > 0) {
+        var node = queue.shift();
+        if (!node || typeof node !== "object") {
+            continue;
+        }
+        var id = Number(node.instanceID);
+        if (isFinite(id) && id > maxId) {
+            maxId = id;
+        }
+        var children = Array.isArray(node.children) ? node.children : [];
+        for (var i = 0; i < children.length; i += 1) {
+            queue.push(children[i]);
+        }
+    }
+    return maxId + 1;
+}
+/** @summary Resolve a raw template definition from `host.gameLayouts` or `mCachedLayouts`. */
+function resolveTemplateDefinition(host, reference) {
+    if (!reference) {
+        return null;
+    }
+    var hashIdx = reference.lastIndexOf("#");
+    var fileRef = hashIdx === -1 ? reference : reference.slice(0, hashIdx);
+    var controlId = hashIdx === -1 ? null : Number(reference.slice(hashIdx + 1));
+    var layouts = (host && host.gameLayouts) || {};
+    var scrui = (0, scrui_utils_1.getScrui)();
+    var cached = scrui && scrui.gUIManager ? scrui.gUIManager.mCachedLayouts : null;
+    var candidates = [reference, fileRef];
+    for (var i = 0; i < candidates.length; i += 1) {
+        var key = candidates[i];
+        var root = layouts[key] || (cached ? cached[key] : null);
+        if (!root && cached) {
+            var keys = Object.keys(cached);
+            for (var k = 0; k < keys.length; k += 1) {
+                var tail = keys[k].lastIndexOf("!");
+                var instance = tail === -1 ? "" : keys[k].slice(tail + 1).split(".")[0];
+                if (instance && key.indexOf(instance) !== -1) {
+                    root = cached[keys[k]];
+                    break;
                 }
             }
         }
-        if (!updatedImg && clone.getElementsByTagName && /\.(png|jpg|jpeg|dds)$/i.test(st)) {
-            var imgs = clone.getElementsByTagName("img");
-            if (imgs && imgs.length > 0) {
-                imgs[0].src = st;
+        if (!root) {
+            continue;
+        }
+        if (controlId !== null && isFinite(controlId)) {
+            var found = findTreeNodeByControlId(root, controlId);
+            if (found) {
+                return cloneTree(found);
             }
         }
-    };
-    applyState(clone.__simoderDown ? 2 : (clone.__simoderHover ? 1 : 0));
-    clone.onmouseover = function () {
-        if (!clone.__simoderHover) {
-            clone.__simoderHover = true;
-            (0, scrui_adapter_1.playSoundById)(templateCtrl.mAudioMouseOnID);
+        return cloneTree(root);
+    }
+    return null;
+}
+/** @summary Remove identifiers/animations from a cloned template before re-instantiation. */
+function sanitizeTemplateDefinition(def) {
+    if (!def || typeof def !== "object") {
+        return null;
+    }
+    delete def.controlID;
+    delete def.animations;
+    delete def.exposedProperties;
+    delete def.layoutPath;
+    delete def.comment;
+    delete def.userData;
+    def.visibility = true;
+    return def;
+}
+/** @summary Set the visible label of a button-like template definition. */
+function applyTemplateLabel(def, label) {
+    if (!def || (!label && label !== "")) {
+        return;
+    }
+    var text = String(label);
+    var queue = [def];
+    var firstText = null;
+    while (queue.length > 0) {
+        var node = queue.shift();
+        if (!node || typeof node !== "object") {
+            continue;
         }
-        applyState(clone.__simoderDown ? 2 : 1);
-        if (grow) {
-            animateCloneScale(clone, clone.__simoderDown ? grow.downScale : grow.hoverScale, grow.durationMs);
+        if (node.type === "cText" && !firstText) {
+            firstText = node;
+            break;
         }
-    };
-    clone.onmouseout = function (e) {
-        var rel = e ? (e.relatedTarget || e.toElement) : null;
-        if (rel && clone.contains && (rel === clone || clone.contains(rel))) {
-            return;
+        var children = Array.isArray(node.children) ? node.children : [];
+        for (var i = 0; i < children.length; i += 1) {
+            queue.push(children[i]);
         }
-        clone.__simoderHover = false;
-        clone.__simoderDown = false;
-        applyState(0);
-        if (grow) {
-            animateCloneScale(clone, 1, grow.durationMs);
-        }
-    };
-    clone.onmousedown = function () {
-        clone.__simoderDown = true;
-        (0, scrui_adapter_1.playSoundById)(templateCtrl.mAudioMouseDownID);
-        applyState(2);
-        if (grow) {
-            animateCloneScale(clone, grow.downScale, 60);
-        }
-    };
-    clone.onmouseup = function () {
-        clone.__simoderDown = false;
-        applyState(clone.__simoderHover ? 1 : 0);
-        if (grow) {
-            animateCloneScale(clone, clone.__simoderHover ? grow.hoverScale : 1, 80);
-        }
-    };
-    clone.onclick = function () {
-        if (triggerBtn && typeof triggerBtn.__simoderActivate === "function") {
-            triggerBtn.__simoderActivate();
-        }
-        else if (triggerBtn && typeof triggerBtn.onclick === "function") {
-            triggerBtn.onclick();
-        }
-        if (clone && typeof clone.blur === "function") {
-            try {
-                clone.blur();
+    }
+    if (!firstText) {
+        return;
+    }
+    delete firstText.localeString;
+    delete firstText.tooltipLocaleString;
+    delete firstText.placeholderLocaleString;
+    firstText.text = text;
+}
+/** @summary Apply explicit patch overrides onto a template definition. */
+function applyTemplateOverrides(def, patch, width, height, instanceId) {
+    var node = patch.node || {};
+    var origWidth = Number(def.width || width);
+    var finalWidth = typeof node.width === "number" && node.width > 0 ? node.width : width;
+    var finalHeight = typeof node.height === "number" && node.height > 0 ? node.height : height;
+    def.instanceID = instanceId;
+    def.left = typeof node.left === "number" ? node.left : 0;
+    def.top = 0;
+    def.width = finalWidth;
+    def.height = finalHeight;
+    if (finalWidth !== origWidth && Array.isArray(def.children)) {
+        var deltaW = finalWidth - origWidth;
+        for (var i = 0; i < def.children.length; i += 1) {
+            var ch = def.children[i];
+            if (ch && ch.type === "cText" && typeof ch.width === "number") {
+                ch.width = Math.max(20, ch.width + deltaW);
             }
-            catch (_e) { }
         }
-    };
+    }
+    def.visibility = node.visible !== false;
+    if (node.disabled === true) {
+        def.enabled = false;
+    }
+    if (typeof node.label === "string" || typeof node.text === "string") {
+        applyTemplateLabel(def, typeof node.label === "string" ? node.label : String(node.text));
+    }
+    def.userData = { simoderPatchId: patch.patchId, simoderGeneration: patch.ownerGeneration };
+}
+  },
+  "./bridge-capture": function(exports, module, require) {
+"use strict";
+/** Bounded, privacy-preserving observations from the EAWebKit JavaScript bridge. */
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.bridgeCapture = bridgeCapture;
+exports.beginBridgeCall = beginBridgeCall;
+exports.endBridgeCall = endBridgeCall;
+exports.recordBridgeEvent = recordBridgeEvent;
+exports.recordBridgeConsole = recordBridgeConsole;
+var limits_1 = require("./limits");
+var CHANNELS = ["command", "query", "clock", "clockResult", "other", "console", "result", "event", "mutation", "mutationResult", "template", "templateResult", "region", "regionResult"];
+var KNOWN_OPERATIONS = ["periodTimes", "gamespeed", "RegionTemplates", "GetRegionDetails", "LatestBox", "activeBoxId", "ActiveCityUID", "RegionID", "SaveLocalGame", "SaveRegionAs", "UpdateBoxName", "UpdateRegionName", "CreateRegion", "CreateBox", "ClaimBox", "selectTool", "deselecttool", "RoadDrawType", "camera"];
+/** Initialize one capture for the lifetime of the current UI host. */
+function bridgeCapture(host) {
+    if (!host.bridgeCapture || host.bridgeCapture.version !== 1) {
+        var counts = {};
+        for (var i = 0; i < CHANNELS.length; i += 1) {
+            counts[CHANNELS[i]] = { observed: 0, retained: 0, dropped: 0 };
+        }
+        host.bridgeCapture = {
+            version: 1, nextSequence: 1, records: [], counts: counts, pendingQueries: 0,
+            hooks: { command: false, scruiCommand: false, query: false, event: false, other: false, console: false },
+            clock: { gameClockSeconds: null, clockObservedAt: null, previousClockSeconds: null, previousClockObservedAt: null, paused: null, speedObservedAt: null },
+        };
+    }
+    return host.bridgeCapture;
+}
+/** Retain an event without storing raw arguments or private game data. */
+function record(host, channel, operation, sequence, returned) {
+    var capture = bridgeCapture(host);
+    var stats = capture.counts[channel];
+    if (!stats) {
+        return null;
+    }
+    stats.observed += 1;
+    var maxRecords = (0, limits_1.ensureUiLimits)(host).events.bridgeRecords;
+    if (capture.records.length >= maxRecords) {
+        // Evict from the largest channel to preserve less frequent observations.
+        var largestChannel = "";
+        var largestCount = 0;
+        for (var i = 0; i < CHANNELS.length; i += 1) {
+            var count = capture.counts[CHANNELS[i]].retained;
+            if (count > largestCount) {
+                largestCount = count;
+                largestChannel = CHANNELS[i];
+            }
+        }
+        var oldest = 0;
+        while (oldest < capture.records.length && capture.records[oldest].channel !== largestChannel) {
+            oldest += 1;
+        }
+        var removed = capture.records.splice(oldest < capture.records.length ? oldest : 0, 1)[0];
+        if (removed && capture.counts[removed.channel]) {
+            capture.counts[removed.channel].retained -= 1;
+            capture.counts[removed.channel].dropped += 1;
+        }
+    }
+    var entry = { sequence: sequence, channel: channel, operation: operation, observedAt: Date.now(), returned: returned };
+    capture.records.push(entry);
+    stats.retained += 1;
+    return entry;
+}
+/** Classify a query using the shared channel names of the native observer. */
+function queryChannel(head) {
+    if (head === "periodTimes" || head === "gamespeed") {
+        return "clock";
+    }
+    if (head === "RegionTemplates") {
+        return "template";
+    }
+    if (head === "GetRegionDetails" || head === "LatestBox" || head === "activeBoxId" || head === "ActiveCityUID" || head === "RegionID") {
+        return "region";
+    }
+    if (head === "SaveLocalGame" || head === "SaveRegionAs" || head === "UpdateBoxName" || head === "UpdateRegionName" || head === "CreateRegion" || head === "CreateBox" || head === "ClaimBox") {
+        return "mutation";
+    }
+    return "query";
+}
+/** Retain only a bounded operation name, never query parameters. */
+function operationHead(raw) {
+    if (typeof raw !== "string") {
+        return "<unknown>";
+    }
+    var head = raw.split("/")[0];
+    return KNOWN_OPERATIONS.indexOf(head) >= 0 ? head : "<redacted>";
+}
+/** Record a synchronous bridge invocation and return its correlation token. */
+function beginBridgeCall(host, method, argument) {
+    var capture = bridgeCapture(host);
+    var head = operationHead(argument);
+    var channel = method === "RequestGameData" ? queryChannel(head) : method === "PostGameCommand" ? "command" : "other";
+    var sequence = capture.nextSequence++;
+    var entry = record(host, channel, head, sequence, null);
+    if (method === "RequestGameData") {
+        capture.pendingQueries += 1;
+    }
+    return { channel: channel, operation: head, sequence: sequence, query: argument, entry: entry };
+}
+/** Record a completed query and update the optional clock from numeric observations. */
+function endBridgeCall(host, token, returned, value) {
+    var channel = token.channel;
+    if (channel !== "command" && channel !== "other") {
+        var resultChannel = channel === "query" ? "result" : channel + "Result";
+        record(host, resultChannel, token.operation, token.sequence, returned);
+        var capture = bridgeCapture(host);
+        capture.pendingQueries = Math.max(0, capture.pendingQueries - 1);
+    }
+    else if (token.entry) {
+        token.entry.returned = returned;
+    }
+    if (!returned || channel !== "clock") {
+        return;
+    }
+    try {
+        var decoded = typeof value === "string" ? JSON.parse(value) : value;
+        if (Object.prototype.toString.call(decoded) === "[object Array]" && decoded.length === 1) {
+            decoded = decoded[0];
+        }
+        if (decoded && typeof decoded === "object" && decoded.json !== undefined) {
+            decoded = decoded.json;
+        }
+        var clock = bridgeCapture(host).clock;
+        if (token.query === "periodTimes/0" && typeof decoded === "number" && isFinite(decoded) && decoded >= 0 && decoded <= 1) {
+            clock.previousClockSeconds = clock.gameClockSeconds;
+            clock.previousClockObservedAt = clock.clockObservedAt;
+            clock.gameClockSeconds = (decoded % 1) * 86400;
+            clock.clockObservedAt = Date.now();
+        }
+        else if (token.query === "gamespeed" && typeof decoded === "number") {
+            if (decoded === 182362487) {
+                clock.paused = true;
+            }
+            else if (decoded === 182362527 || decoded === 182362531 || decoded === 182362534) {
+                clock.paused = false;
+            }
+            else {
+                clock.paused = null;
+            }
+            clock.speedObservedAt = Date.now();
+        }
+    }
+    catch (_e) { /* Invalid clock data is an unknown observation. */ }
+}
+/** Record a reverse UI event without retaining its payload. */
+function recordBridgeEvent(host, eventId) {
+    var capture = bridgeCapture(host);
+    var operation = typeof eventId === "number" && isFinite(eventId) ? String(eventId) : "<unknown>";
+    record(host, "event", operation, capture.nextSequence++, null);
+}
+/** Record a console occurrence without retaining potentially sensitive text. */
+function recordBridgeConsole(host) {
+    var capture = bridgeCapture(host);
+    record(host, "console", "console", capture.nextSequence++, null);
 }
   },
   "./bridge-telemetry": function(exports, module, require) {
@@ -1518,8 +1784,12 @@ function bindVanillaButtonClone(clone, templateCtrl, triggerBtn, enableHoverGrow
  * `window.scrui`, and `window.simcity` telemetry/bridge calls.
  */
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.installEngineObservationHook = installEngineObservationHook;
 exports.pushConsoleLog = pushConsoleLog;
 exports.installTelemetryHooks = installTelemetryHooks;
+var bridge_capture_1 = require("./bridge-capture");
+var engine_observations_1 = require("./engine-observations");
+var limits_1 = require("./limits");
 function formatArgs(args) {
     var out = [];
     for (var i = 0; i < args.length; i += 1) {
@@ -1538,47 +1808,119 @@ function formatArgs(args) {
     }
     return out.join(" ");
 }
-function tryWrap(obj, name, makeFn) {
+function tryWrap(obj, name, makeFn, captureHost, revision) {
+    if (revision === void 0) { revision = 1; }
     if (!obj || typeof obj[name] !== "function") {
         return false;
     }
-    if (obj[name].__simoderWrapped === true) {
+    var matches = function (fn) { return !!fn && fn.__simoderWrapped === true
+        && (!captureHost || (fn.__simoderCaptureHost === captureHost
+            && (fn.__simoderCaptureRevision || 1) === revision)); };
+    if (matches(obj[name])) {
         return true;
     }
-    var orig = obj[name];
+    var orig = captureHost && obj[name].__simoderCaptureV1 === true
+        ? obj[name].__simoderCaptureOriginal : obj[name];
     var wrapped = makeFn(orig);
     wrapped.__simoderWrapped = true;
+    if (captureHost) {
+        wrapped.__simoderCaptureV1 = true;
+        wrapped.__simoderCaptureRevision = revision;
+        wrapped.__simoderCaptureHost = captureHost;
+        wrapped.__simoderCaptureOriginal = orig;
+    }
     try {
         obj[name] = wrapped;
     }
     catch (_e) { }
-    return !!(obj[name] && obj[name].__simoderWrapped === true);
+    return matches(obj[name]);
+}
+/** Observe the shared dispatch point for queued and direct native game events. */
+function installEngineObservationHook(host, manager) {
+    return tryWrap(manager, "ReceiveGameEvent", function (orig) { return function () {
+        var result = orig.apply(this, arguments);
+        try {
+            (0, engine_observations_1.recordEngineObservation)(host, arguments[0]);
+        }
+        catch (_e) { }
+        return result;
+    }; }, host);
+}
+/** Observe a synchronous call while preserving its original return value and exception. */
+function observedCall(host, method, orig, receiver, args) {
+    var token = null;
+    if (!host.simoderProbing && !host.bridgeCaptureDepth) {
+        try {
+            token = (0, bridge_capture_1.beginBridgeCall)(host, method, args[0]);
+        }
+        catch (_e) { }
+    }
+    host.bridgeCaptureDepth = (host.bridgeCaptureDepth || 0) + 1;
+    try {
+        var result = orig.apply(receiver, args);
+        if (token) {
+            try {
+                (0, bridge_capture_1.endBridgeCall)(host, token, true, result);
+            }
+            catch (_e) { }
+        }
+        return result;
+    }
+    catch (error) {
+        if (token) {
+            try {
+                (0, bridge_capture_1.endBridgeCall)(host, token, false, null);
+            }
+            catch (_e) { }
+        }
+        throw error;
+    }
+    finally {
+        host.bridgeCaptureDepth -= 1;
+    }
 }
 function pushConsoleLog(host, level, source, message) {
+    if (source === "EAWebKit::Console") {
+        try {
+            (0, bridge_capture_1.recordBridgeConsole)(host);
+        }
+        catch (_e) { }
+    }
+    var limits = (0, limits_1.ensureUiLimits)(host).events;
     host.consoleLogs = host.consoleLogs || [];
-    if (host.consoleLogs.length >= 64) {
+    if (host.consoleLogs.length >= limits.consoleLogEntries) {
+        (0, limits_1.recordLimitDrop)(host, "consoleLogsDropped");
         return;
     }
     var text = String(message === undefined || message === null ? "" : message);
-    if (text.length > 512) {
-        text = text.substring(0, 512) + "...";
+    if (text.length > limits.consoleMessageLength) {
+        text = text.substring(0, limits.consoleMessageLength) + "...";
+        (0, limits_1.recordLimitTruncation)(host, "consoleLogsTruncated");
     }
     host.consoleLogs.push({ level: String(level || "info"), source: String(source), message: text });
 }
 function installTelemetryHooks(host) {
     var w = window;
+    var capture = (0, bridge_capture_1.bridgeCapture)(host);
+    capture.hooks.command = false;
+    capture.hooks.scruiCommand = false;
+    capture.hooks.query = false;
+    capture.hooks.event = false;
+    capture.hooks.other = false;
+    capture.hooks.console = false;
     if (w.console) {
         var levels = ["log", "info", "warn", "error", "debug"];
         var _loop_1 = function (i) {
             var method = levels[i];
             var mapped = method === "log" ? "info" : method;
-            tryWrap(w.console, method, function (orig) { return function () {
+            var installed = tryWrap(w.console, method, function (orig) { return function () {
                 try {
                     pushConsoleLog(host, mapped, "EAWebKit::Console", formatArgs(arguments));
                 }
                 catch (_e) { }
                 return orig.apply(this, arguments);
-            }; });
+            }; }, host);
+            capture.hooks.console = capture.hooks.console || installed;
         };
         for (var i = 0; i < levels.length; i += 1) {
             _loop_1(i);
@@ -1599,50 +1941,58 @@ function installTelemetryHooks(host) {
         };
     }
     if (w.Client) {
-        tryWrap(w.Client, "PostGameCommand", function (orig) { return function () {
-            if (!host.simoderProbing) {
+        capture.hooks.command = tryWrap(w.Client, "PostGameCommand", function (orig) { return function () {
+            if (!host.simoderProbing && !orig.__simoderWrapped) {
                 try {
                     pushConsoleLog(host, "debug", "EAWebKit::ClientBridge", "PostGameCommand(" + formatArgs(arguments) + ")");
                 }
                 catch (_e) { }
             }
-            return orig.apply(this, arguments);
-        }; });
-        tryWrap(w.Client, "SendGameAction", function (orig) { return function () {
-            try {
-                pushConsoleLog(host, "debug", "EAWebKit::ClientBridge", "SendGameAction(" + formatArgs(arguments) + ")");
+            return observedCall(host, "PostGameCommand", orig, this, arguments);
+        }; }, host);
+        capture.hooks.other = tryWrap(w.Client, "SendGameAction", function (orig) { return function () {
+            if (!orig.__simoderWrapped) {
+                try {
+                    pushConsoleLog(host, "debug", "EAWebKit::ClientBridge", "SendGameAction(" + formatArgs(arguments) + ")");
+                }
+                catch (_e) { }
             }
-            catch (_e) { }
-            return orig.apply(this, arguments);
-        }; });
-        tryWrap(w.Client, "RequestGameData", function (orig) { return function (q) {
-            if (!host.simoderProbing && typeof q === "string" && q !== "periodTimes/0" && q !== "gamespeed") {
+            return observedCall(host, "SendGameAction", orig, this, arguments);
+        }; }, host);
+        capture.hooks.query = tryWrap(w.Client, "RequestGameData", function (orig) { return function (q) {
+            if (!orig.__simoderWrapped && !host.simoderProbing && typeof q === "string" && q !== "periodTimes/0" && q !== "gamespeed") {
                 try {
                     pushConsoleLog(host, "trace", "EAWebKit::ClientBridge", "RequestGameData(" + formatArgs(arguments) + ")");
                 }
                 catch (_e) { }
             }
-            return orig.apply(this, arguments);
-        }; });
+            return observedCall(host, "RequestGameData", orig, this, arguments);
+        }; }, host);
     }
     if (w.scrui) {
-        tryWrap(w.scrui, "gClient_PostGameCommand", function (orig) { return function () {
-            if (!host.simoderProbing) {
+        capture.hooks.scruiCommand = tryWrap(w.scrui, "gClient_PostGameCommand", function (orig) { return function () {
+            if (!host.simoderProbing && !orig.__simoderWrapped) {
                 try {
                     pushConsoleLog(host, "debug", "EAWebKit::ClientBridge", "PostGameCommand(" + formatArgs(arguments) + ")");
                 }
                 catch (_e) { }
             }
-            return orig.apply(this, arguments);
-        }; });
+            return observedCall(host, "PostGameCommand", orig, this, arguments);
+        }; }, host);
         if (w.scrui.cUIManager) {
-            tryWrap(w.scrui.cUIManager, "ReceiveGameEventFromClient", function (orig) { return function () {
+            capture.hooks.event = tryWrap(w.scrui.cUIManager, "ReceiveGameEventFromClient", function (orig) { return function () {
+                if (!orig.__simoderWrapped) {
+                    try {
+                        pushConsoleLog(host, "debug", "EAWebKit::GameEvent", "ReceiveGameEventFromClient(" + formatArgs(arguments) + ")");
+                    }
+                    catch (_e) { }
+                }
                 try {
-                    pushConsoleLog(host, "debug", "EAWebKit::GameEvent", "ReceiveGameEventFromClient(" + formatArgs(arguments) + ")");
+                    (0, bridge_capture_1.recordBridgeEvent)(host, arguments[0]);
                 }
                 catch (_e) { }
                 return orig.apply(this, arguments);
-            }; });
+            }; }, host, 3);
         }
     }
     if (w.simcity) {
@@ -4540,6 +4890,1451 @@ function renderCustomTreeTableNode(host, doc, patchId, node, renderChild, pushEv
     return root;
 }
   },
+  "./engine-observations": function(exports, module, require) {
+"use strict";
+/** Allowlisted observations from the native game-to-EAWebKit bridge. */
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.recordEngineObservation = recordEngineObservation;
+exports.drainEngineObservations = drainEngineObservations;
+var GAME_LOADED = 247678832;
+var SIMULATION_BEAT = 237557144;
+var REGION_UPDATED = 237568396;
+var MAX_SAMPLES = 32;
+var MAX_BEATS_PER_SAMPLE = 4096;
+/** Record an allowed event ID after the original bridge handler returns. */
+function recordEngineObservation(host, id) {
+    if (id !== GAME_LOADED && id !== SIMULATION_BEAT && id !== REGION_UPDATED) {
+        return;
+    }
+    var observations = host.engineObservations || (host.engineObservations = []);
+    var last = observations[observations.length - 1];
+    if (id === SIMULATION_BEAT && last && last.event === "simulation-beats" && last.count < MAX_BEATS_PER_SAMPLE) {
+        last.count += 1;
+        return;
+    }
+    if (observations.length >= MAX_SAMPLES) {
+        observations.shift();
+    }
+    switch (id) {
+        case GAME_LOADED:
+            observations.push({ event: "game-loaded" });
+            break;
+        case REGION_UPDATED:
+            observations.push({ event: "region-updated" });
+            break;
+        case SIMULATION_BEAT:
+            observations.push({ event: "simulation-beats", count: 1 });
+            break;
+    }
+}
+/** Transfer queued observations once to the Rust host. */
+function drainEngineObservations(host) {
+    var observations = host.engineObservations || [];
+    host.engineObservations = [];
+    return observations;
+}
+  },
+  "./game-assets/config": function(exports, module, require) {
+"use strict";
+/**
+ * @summary SimCity UI asset composition policy owned by Simoder-Base.
+ *
+ * The host only delivers raw `SimCityData` stylesheet text, font bytes, asset bytes and
+ * `.layout` JSON. Which stylesheets form the HUD/Launcher cascade, which autogen classes are
+ * retained, and how CSS/fonts/layouts are composed are Base UI semantics.
+ */
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.MAX_LAYOUT_INLINE_NODES = exports.MAX_LAYOUT_INLINE_DEPTH = exports.GROUP_LAYOUT = exports.TYPE_LAYOUT = exports.LAUNCHER_ACTIVE_AUTOGEN_CLASSES = exports.COMPATIBILITY_HUD_STYLE_IDS = exports.COMPATIBILITY_BASE_STYLE_IDS = void 0;
+/** Verified original authoring stylesheet instance IDs in `SimCityData` load order. */
+exports.COMPATIBILITY_BASE_STYLE_IDS = [
+    0x92319616, 0x40969046, 0x8145af53, 0xd743498e,
+    0x0292afe2, 0x14d97bd3, 0x06dec864, 0xcd6dd755,
+];
+/** Full 12-stylesheet HUD + FrontEnd cascade order verified against `SimCity_App.package`. */
+exports.COMPATIBILITY_HUD_STYLE_IDS = [
+    0x92319616, 0x40969046, 0x24e582ba, 0x7f44f9ee,
+    0x8145af53, 0x06dec864, 0xcd6dd755, 0x0292afe2,
+    0xd743498e, 0x14d97bd3, 0x2cf7a6e3, 0x5d342a03,
+];
+/** Curated autogen 9-slice families retained in the compact Launcher fallback bundle. */
+exports.LAUNCHER_ACTIVE_AUTOGEN_CLASSES = [
+    "btn-genericNormal",
+    "btn-genericRollover",
+    "btn-genericDown",
+    "btn-genericDisabled",
+    "btn-generic-toggleNormal",
+    "btn-generic-toggleRollover",
+    "btn-generic-toggleDown",
+    "btn-generic-toggleDisabled",
+    "btn-generic-toggleSelectedNormal",
+    "btn-generic-toggleSelectedRollover",
+    "btn-generic-toggleSelectedDown",
+    "btn-generic-toggleSelectedDisabled",
+    "window",
+    "rlvr-window",
+    "popup_white_glass_style",
+];
+/** Layout type/group identifiers used only for validation and diagnostics. */
+exports.TYPE_LAYOUT = 0x67771f5c;
+exports.GROUP_LAYOUT = 0x0b074e5a;
+/** Maximum recursive `.layout` inlining depth and total visited nodes. */
+exports.MAX_LAYOUT_INLINE_DEPTH = 32;
+exports.MAX_LAYOUT_INLINE_NODES = 4096;
+  },
+  "./game-assets/css": function(exports, module, require) {
+"use strict";
+/**
+ * @summary Allowlist CSS sanitizer, legacy gradient conversion, autogen filtering and URL rewriting.
+ *
+ * Owned by Simoder-Base UI abstraction. Simoder only delivers raw stylesheet text and raw asset
+ * bytes. Tokenization uses [`tokenizeCss`](./tokenizer), so comments, strings and escapes cannot
+ * smuggle `url(`, braces or comments past validation.
+ *
+ * Accepted shapes are an allowlist:
+ * - constructs: style rules, plus at-rules in [`ALLOWED_AT_RULES`] (`@import`, `@namespace` and
+ *   unknown at-rules are removed);
+ * - URLs: safe virtual game asset paths (relative or `/game/asset/`) and base64 image data URIs
+ *   (`data:image/png|jpeg|gif;base64,...`). Everything else is neutralized to `about:blank`.
+ */
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.sanitizeStylesheetText = sanitizeStylesheetText;
+exports.detectStylesheetName = detectStylesheetName;
+exports.compatibilityHudGradients = compatibilityHudGradients;
+exports.activeAutogenStyles = activeAutogenStyles;
+exports.sanitizeVirtualAssetPath = sanitizeVirtualAssetPath;
+exports.rewriteCssAssetUrls = rewriteCssAssetUrls;
+exports.inlineCssAssetDataUrls = inlineCssAssetDataUrls;
+var tokenizer_1 = require("./tokenizer");
+/** At-rules accepted in game stylesheets; all others are dropped with lenient recovery. */
+var ALLOWED_AT_RULES = {
+    "media": true, "keyframes": true, "-webkit-keyframes": true, "-moz-keyframes": true,
+    "font-face": true, "page": true, "supports": true, "charset": true
+};
+var SAFE_DATA_IMAGE = /^data:image\/(?:png|jpeg|gif);base64,[A-Za-z0-9+/]+={0,2}$/;
+var SAFE_SEGMENT = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
+var DEGREE = /^-?(?:\d+(?:\.\d*)?|\.\d+)deg$/i;
+function hasNewline(raw) {
+    return raw.indexOf("\n") !== -1 || raw.indexOf("\r") !== -1 || raw.indexOf("\f") !== -1;
+}
+/** Remove CSS comments, malformed `\border` authoring lines and non-allowlisted at-rules. */
+function sanitizeStylesheetText(rawCss) {
+    var tokens = (0, tokenizer_1.tokenizeCss)(rawCss);
+    var filtered = [];
+    var atLineStart = true;
+    var skippingLine = false;
+    for (var i = 0; i < tokens.length; i += 1) {
+        var token = tokens[i];
+        if (token.type === "comment") {
+            continue;
+        }
+        if (skippingLine) {
+            if (token.type === "whitespace" && hasNewline(token.raw)) {
+                skippingLine = false;
+                atLineStart = true;
+                filtered.push({ type: "whitespace", value: "\n", raw: "\n" });
+            }
+            continue;
+        }
+        if (atLineStart) {
+            if (token.type === "whitespace") {
+                filtered.push(token);
+                if (hasNewline(token.raw)) {
+                    atLineStart = true;
+                }
+                continue;
+            }
+            if (token.type === "ident" && token.raw.charAt(0) === "\\") {
+                var name_1 = token.value.replace(/^\\+/, "").toLowerCase();
+                if (name_1 === "border") {
+                    skippingLine = true;
+                    continue;
+                }
+            }
+            atLineStart = false;
+        }
+        if (token.type === "bad-string") {
+            continue;
+        }
+        filtered.push(token);
+    }
+    var allowed = [];
+    for (var i = 0; i < filtered.length; i += 1) {
+        var token = filtered[i];
+        if (token.type === "at-keyword" && !ALLOWED_AT_RULES[token.value]) {
+            // Lenient recovery: skip the whole statement or balanced block.
+            var depth = 0;
+            var j = i + 1;
+            for (; j < filtered.length; j += 1) {
+                var t = filtered[j];
+                if (t.type === "lbrace") {
+                    depth += 1;
+                }
+                else if (t.type === "rbrace") {
+                    depth -= 1;
+                    if (depth <= 0) {
+                        j += 1;
+                        break;
+                    }
+                }
+                else if (t.type === "semicolon" && depth === 0) {
+                    j += 1;
+                    break;
+                }
+            }
+            i = j - 1;
+            continue;
+        }
+        allowed.push(token);
+    }
+    return (0, tokenizer_1.rawOf)(allowed);
+}
+/** Detect a display filename for an installed CSS resource from its header comment or `.autogen*` class. */
+function detectStylesheetName(instance, rawCss) {
+    var header = rawCss.slice(0, 512);
+    var tokens = (0, tokenizer_1.tokenizeCss)(header);
+    var words = [];
+    for (var i = 0; i < tokens.length; i += 1) {
+        var t = tokens[i];
+        if (t.type === "comment") {
+            var parts = t.value.split(/[\s*{}/,]+/);
+            for (var j = 0; j < parts.length; j += 1) {
+                if (parts[j]) {
+                    words.push(parts[j]);
+                }
+            }
+        }
+    }
+    for (var i = 0; i < words.length; i += 1) {
+        var word = words[i];
+        var lower = word.toLowerCase();
+        if (lower.length > 4 && lower.slice(-4) === ".css") {
+            return word.replace(/,+$/, "");
+        }
+        if (word.charAt(0) === "." && word.length > 8 && word.slice(1, 8).toLowerCase() === "autogen" && /^[A-Za-z0-9._-]+$/.test(word.slice(1))) {
+            return word.slice(1) + ".css";
+        }
+    }
+    for (var i = 0; i < tokens.length; i += 1) {
+        var t = tokens[i];
+        if ((t.type === "ident" || t.type === "hash") && t.value.toLowerCase().indexOf("autogen") === 0 && /^[A-Za-z0-9._-]+$/.test(t.value)) {
+            return t.value + ".css";
+        }
+    }
+    var hex = instance.toString(16).toUpperCase();
+    while (hex.length < 8) {
+        hex = "0" + hex;
+    }
+    return hex + ".css";
+}
+/** Convert legacy `-moz-linear-gradient(...)` functions to standard `linear-gradient(...)`. */
+function compatibilityHudGradients(css) {
+    var tokens = (0, tokenizer_1.tokenizeCss)(css);
+    var out = "";
+    var i = 0;
+    while (i < tokens.length) {
+        var token = tokens[i];
+        if (token.type !== "function" || token.value !== "-moz-linear-gradient") {
+            out += token.raw;
+            i += 1;
+            continue;
+        }
+        var depth = 1;
+        var j = i + 1;
+        var comma = -1;
+        while (j < tokens.length && depth > 0) {
+            var t = tokens[j];
+            if (t.type === "function" || t.type === "lparen") {
+                depth += 1;
+            }
+            else if (t.type === "rparen") {
+                depth -= 1;
+            }
+            else if (t.type === "comma" && depth === 1 && comma === -1) {
+                comma = j;
+            }
+            if (depth > 0) {
+                j += 1;
+            }
+        }
+        if (depth !== 0 || comma === -1) {
+            out += token.raw;
+            i += 1;
+            continue;
+        }
+        var dirTokens = tokens.slice(i + 1, comma);
+        var dir = "180deg";
+        for (var k = dirTokens.length - 1; k >= 0; k -= 1) {
+            if (dirTokens[k].type === "whitespace") {
+                continue;
+            }
+            if (DEGREE.test(dirTokens[k].raw)) {
+                dir = dirTokens[k].raw;
+            }
+            break;
+        }
+        var stops = "";
+        for (var k = comma + 1; k < j; k += 1) {
+            var t = tokens[k];
+            if (t.type === "whitespace") {
+                if (stops.length > 0 && stops.charAt(stops.length - 1) !== " ") {
+                    stops += " ";
+                }
+            }
+            else {
+                stops += t.raw;
+            }
+        }
+        stops = stops.replace(/^\s+|\s+$/g, "");
+        if (!stops) {
+            out += token.raw;
+            i += 1;
+            continue;
+        }
+        out += "linear-gradient(" + dir + ", " + stops + ")";
+        i = j + 1;
+    }
+    return out;
+}
+/** Retain flat `autogen*` CSS rules whose selector references an active class. */
+function activeAutogenStyles(css, activeClasses) {
+    var tokens = (0, tokenizer_1.tokenizeCss)(sanitizeStylesheetText(css));
+    var out = "";
+    var i = 0;
+    while (i < tokens.length) {
+        var token = tokens[i];
+        if (token.type === "whitespace") {
+            i += 1;
+            continue;
+        }
+        if (token.type === "at-keyword") {
+            var depth_1 = 0;
+            var j = i + 1;
+            for (; j < tokens.length; j += 1) {
+                var t = tokens[j];
+                if (t.type === "lbrace") {
+                    depth_1 += 1;
+                }
+                else if (t.type === "rbrace") {
+                    depth_1 -= 1;
+                    if (depth_1 <= 0) {
+                        j += 1;
+                        break;
+                    }
+                }
+                else if (t.type === "semicolon" && depth_1 === 0) {
+                    j += 1;
+                    break;
+                }
+            }
+            i = j;
+            continue;
+        }
+        var selectorStart = i;
+        var open_1 = -1;
+        var paren = 0;
+        for (var j = i; j < tokens.length; j += 1) {
+            var t = tokens[j];
+            if (t.type === "lparen" || t.type === "function") {
+                paren += 1;
+            }
+            else if (t.type === "rparen") {
+                paren -= 1;
+            }
+            else if (t.type === "lbrace" && paren <= 0) {
+                open_1 = j;
+                break;
+            }
+            else if (t.type === "semicolon" && paren <= 0) {
+                break;
+            }
+        }
+        if (open_1 === -1) {
+            break;
+        }
+        var depth = 1;
+        var close_1 = -1;
+        var nested = false;
+        for (var j = open_1 + 1; j < tokens.length; j += 1) {
+            var t = tokens[j];
+            if (t.type === "lbrace") {
+                depth += 1;
+                nested = true;
+            }
+            else if (t.type === "rbrace") {
+                depth -= 1;
+                if (depth === 0) {
+                    close_1 = j;
+                    break;
+                }
+            }
+        }
+        if (close_1 === -1) {
+            break;
+        }
+        var selectorTokens = tokens.slice(selectorStart, open_1);
+        var bodyTokens = tokens.slice(open_1 + 1, close_1);
+        i = close_1 + 1;
+        if (nested || selectorTokens.length === 0) {
+            continue;
+        }
+        var matches = false;
+        for (var k = 0; k < selectorTokens.length - 1; k += 1) {
+            if (selectorTokens[k].type === "delim" && selectorTokens[k].value === "." && selectorTokens[k + 1].type === "ident") {
+                if (activeClasses[selectorTokens[k + 1].value]) {
+                    matches = true;
+                    break;
+                }
+            }
+        }
+        if (!matches) {
+            continue;
+        }
+        out += (0, tokenizer_1.rawOf)(selectorTokens).replace(/^\s+|\s+$/g, "") + "{" + (0, tokenizer_1.rawOf)(bodyTokens).replace(/^\s+|\s+$/g, "") + "}\n";
+    }
+    return out;
+}
+/** Allowlist a virtual game UI asset path, rejecting traversal, URLs, schemes and non-allowlisted characters. */
+function sanitizeVirtualAssetPath(reference) {
+    if (typeof reference !== "string") {
+        return null;
+    }
+    var trimmed = reference.replace(/^\s+|\s+$/g, "");
+    if (!trimmed || trimmed.length > 512) {
+        return null;
+    }
+    var stripped = trimmed;
+    if (stripped.indexOf("/game/asset/") === 0) {
+        stripped = stripped.slice("/game/asset/".length);
+    }
+    else if (stripped.indexOf("/game-ui/") === 0) {
+        stripped = stripped.slice("/game-ui/".length);
+    }
+    else if (stripped.charAt(0) === "/") {
+        stripped = stripped.replace(/^\/+/, "");
+    }
+    var parts = stripped.split("/");
+    var clean = [];
+    for (var i = 0; i < parts.length; i += 1) {
+        var seg = parts[i];
+        if (!seg) {
+            continue;
+        }
+        if (seg === "." || seg === ".." || seg.charAt(0) === ".") {
+            return null;
+        }
+        if (!SAFE_SEGMENT.test(seg)) {
+            return null;
+        }
+        clean.push(seg);
+    }
+    if (clean.length === 0) {
+        return null;
+    }
+    return clean.join("/");
+}
+/** Resolve one CSS URL value into an allowlisted replacement, or `about:blank` + optional missing asset. */
+function resolveUrl(rawArg, mode, resolve) {
+    var arg = rawArg.replace(/^\s+|\s+$/g, "");
+    if (SAFE_DATA_IMAGE.test(arg)) {
+        return { replacement: arg, missing: null };
+    }
+    if (arg.indexOf("/game/asset/") === 0) {
+        var safe = sanitizeVirtualAssetPath(arg);
+        return safe ? { replacement: "/game/asset/" + safe, missing: null } : { replacement: "about:blank", missing: null };
+    }
+    var relative = arg;
+    if (relative.indexOf("../") === 0) {
+        relative = relative.slice(3);
+    }
+    var clean = sanitizeVirtualAssetPath(relative);
+    if (!clean) {
+        return { replacement: "about:blank", missing: null };
+    }
+    if (mode === "rewrite") {
+        return { replacement: "/game/asset/" + clean, missing: null };
+    }
+    var resolved = resolve ? resolve(clean) : null;
+    if (resolved) {
+        return { replacement: resolved, missing: null };
+    }
+    return { replacement: "about:blank", missing: clean };
+}
+function transformCssUrls(css, mode, resolve) {
+    var tokens = (0, tokenizer_1.tokenizeCss)(css);
+    var out = "";
+    var missing = [];
+    var i = 0;
+    while (i < tokens.length) {
+        var token = tokens[i];
+        var rawArg = null;
+        var consumed = 1;
+        var isUrl = false;
+        if (token.type === "url") {
+            rawArg = token.value;
+            isUrl = true;
+        }
+        else if (token.type === "function" && token.value === "url") {
+            isUrl = true;
+            var j = i + 1;
+            while (j < tokens.length && tokens[j].type === "whitespace") {
+                j += 1;
+            }
+            if (j < tokens.length && tokens[j].type === "string") {
+                rawArg = tokens[j].value;
+                j += 1;
+                while (j < tokens.length && tokens[j].type === "whitespace") {
+                    j += 1;
+                }
+                if (j < tokens.length && tokens[j].type === "rparen") {
+                    consumed = j - i + 1;
+                }
+            }
+        }
+        if (token.type === "bad-url") {
+            out += "url(\"about:blank\")";
+            i += 1;
+            continue;
+        }
+        if (!isUrl || rawArg === null) {
+            out += token.raw;
+            i += 1;
+            continue;
+        }
+        var resolved = resolveUrl(rawArg, mode, resolve);
+        if (resolved.missing !== null && missing.indexOf(resolved.missing) === -1) {
+            missing.push(resolved.missing);
+        }
+        out += "url(\"" + resolved.replacement + "\")";
+        i += consumed;
+    }
+    return { css: out, missing: missing };
+}
+/** Rewrite relative `url(...)` references to `/game/asset/<path>` for AppWindow/WebView2 stages. */
+function rewriteCssAssetUrls(css) {
+    return transformCssUrls(css, "rewrite");
+}
+/** Inline relative `url(...)` references as `data:` URIs; reports paths the resolver could not supply. */
+function inlineCssAssetDataUrls(css, resolve) {
+    return transformCssUrls(css, "inline", resolve);
+}
+  },
+  "./game-assets/fonts": function(exports, module, require) {
+"use strict";
+/**
+ * @summary OpenType/TrueType metadata reader and `@font-face` generator owned by Simoder-Base UI.
+ *
+ * Simoder only delivers raw font bytes; family/weight/italic extraction and CSS rule generation
+ * are UI abstraction semantics.
+ */
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.parseOpenTypeDescriptor = parseOpenTypeDescriptor;
+exports.formatFontFaceCss = formatFontFaceCss;
+var SAFE_FONT_NAME = /^[A-Za-z0-9 _.()\-]+$/;
+function readU16Be(bytes, offset) {
+    if (offset < 0 || offset + 2 > bytes.length) {
+        return null;
+    }
+    return (bytes[offset] << 8) | bytes[offset + 1];
+}
+function readU32Be(bytes, offset) {
+    if (offset < 0 || offset + 4 > bytes.length) {
+        return null;
+    }
+    return ((bytes[offset] * 0x1000000) + (bytes[offset + 1] << 16) + (bytes[offset + 2] << 8) + bytes[offset + 3]);
+}
+function bytesEqual(bytes, offset, expected) {
+    if (offset < 0 || offset + expected.length > bytes.length) {
+        return false;
+    }
+    for (var i = 0; i < expected.length; i += 1) {
+        if (bytes[offset + i] !== expected[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+function decodeNameString(platformId, raw) {
+    var decoded = "";
+    if (platformId === 0 || platformId === 3) {
+        if (raw.length % 2 !== 0) {
+            return null;
+        }
+        for (var i = 0; i < raw.length; i += 2) {
+            var code = (raw[i] << 8) | raw[i + 1];
+            if (code === 0) {
+                continue;
+            }
+            decoded += String.fromCharCode(code);
+        }
+    }
+    else if (platformId === 1) {
+        for (var i = 0; i < raw.length; i += 1) {
+            decoded += String.fromCharCode(raw[i]);
+        }
+    }
+    else {
+        return null;
+    }
+    var trimmed = decoded.replace(/^[\u0000\s]+|[\u0000\s]+$/g, "");
+    if (!trimmed || trimmed.length > 128 || !SAFE_FONT_NAME.test(trimmed)) {
+        return null;
+    }
+    return trimmed;
+}
+/** Inspect raw OpenType/TrueType bytes and extract CSS family, weight, style and container format. */
+function parseOpenTypeDescriptor(instance, bytes) {
+    if (!bytes || bytes.length < 12) {
+        return null;
+    }
+    var mime = "";
+    var ext = "";
+    if (bytesEqual(bytes, 0, [0x00, 0x01, 0x00, 0x00]) || bytesEqual(bytes, 0, [0x74, 0x72, 0x75, 0x65])) {
+        mime = "font/ttf";
+        ext = "ttf";
+    }
+    else if (bytesEqual(bytes, 0, [0x4f, 0x54, 0x54, 0x4f])) {
+        mime = "font/otf";
+        ext = "otf";
+    }
+    else {
+        return null;
+    }
+    var numTables = readU16Be(bytes, 4);
+    if (numTables === null) {
+        return null;
+    }
+    var nameTable = null;
+    var os2Table = null;
+    var records = Math.min(numTables, 64);
+    for (var idx = 0; idx < records; idx += 1) {
+        var rec = 12 + idx * 16;
+        if (rec + 16 > bytes.length) {
+            break;
+        }
+        var offset = readU32Be(bytes, rec + 8);
+        var length_1 = readU32Be(bytes, rec + 12);
+        if (offset === null || length_1 === null || offset + length_1 > bytes.length) {
+            continue;
+        }
+        if (bytesEqual(bytes, rec, [0x6e, 0x61, 0x6d, 0x65])) {
+            nameTable = [offset, length_1];
+        }
+        else if (bytesEqual(bytes, rec, [0x4f, 0x53, 0x2f, 0x32])) {
+            os2Table = [offset, length_1];
+        }
+    }
+    if (!nameTable) {
+        return null;
+    }
+    var nameBuf = bytes.subarray(nameTable[0], nameTable[0] + nameTable[1]);
+    var count = readU16Be(nameBuf, 2);
+    var strStorage = readU16Be(nameBuf, 4);
+    if (count === null || strStorage === null) {
+        return null;
+    }
+    var family1 = null;
+    var subfamily2 = null;
+    var postscript6 = null;
+    var typographic16 = null;
+    var typographicSub17 = null;
+    var recCount = Math.min(count, 256);
+    var _loop_1 = function (idx) {
+        var rec = 6 + idx * 12;
+        var platformId = readU16Be(nameBuf, rec);
+        if (platformId === null) {
+            return "break";
+        }
+        var languageId = readU16Be(nameBuf, rec + 4) || 0;
+        var nameId = readU16Be(nameBuf, rec + 6);
+        var length_2 = readU16Be(nameBuf, rec + 8);
+        var strOff = readU16Be(nameBuf, rec + 10);
+        if (nameId === null || length_2 === null || strOff === null) {
+            return "continue";
+        }
+        var start = strStorage + strOff;
+        var end = start + length_2;
+        if (start < 0 || end > nameBuf.length) {
+            return "continue";
+        }
+        var text = decodeNameString(platformId, nameBuf.subarray(start, end));
+        if (!text) {
+            return "continue";
+        }
+        var prefer = platformId === 3 && (languageId === 0x0409 || languageId === 0);
+        var assign = function (current) { return current === null || prefer ? text : current; };
+        if (nameId === 1) {
+            family1 = assign(family1);
+        }
+        else if (nameId === 2) {
+            subfamily2 = assign(subfamily2);
+        }
+        else if (nameId === 6) {
+            postscript6 = assign(postscript6);
+        }
+        else if (nameId === 16) {
+            typographic16 = assign(typographic16);
+        }
+        else if (nameId === 17) {
+            typographicSub17 = assign(typographicSub17);
+        }
+    };
+    for (var idx = 0; idx < recCount; idx += 1) {
+        var state_1 = _loop_1(idx);
+        if (state_1 === "break")
+            break;
+    }
+    var family = typographic16 || family1;
+    if (!family) {
+        return null;
+    }
+    var subLower = (typographicSub17 || subfamily2 || "").toLowerCase();
+    var weight = 400;
+    if (subLower.indexOf("bold") !== -1 || subLower.indexOf("black") !== -1 || subLower.indexOf("heavy") !== -1) {
+        weight = 700;
+    }
+    else if (subLower.indexOf("medium") !== -1 || subLower.indexOf("semibold") !== -1 || subLower.indexOf("demi") !== -1) {
+        weight = 600;
+    }
+    else if (subLower.indexOf("light") !== -1 || subLower.indexOf("thin") !== -1) {
+        weight = 300;
+    }
+    if (os2Table && os2Table[1] >= 6) {
+        var rawWeight = readU16Be(bytes, os2Table[0] + 4);
+        if (rawWeight !== null && rawWeight >= 100 && rawWeight <= 900) {
+            if (!(weight === 700 && rawWeight === 400)) {
+                weight = rawWeight;
+            }
+        }
+    }
+    var italic = subLower.indexOf("italic") !== -1 || subLower.indexOf("oblique") !== -1;
+    var postscriptName = postscript6 && postscript6.toLowerCase() !== family.toLowerCase() ? postscript6 : null;
+    return { instance: instance, family: family, postscriptName: postscriptName, weight: weight, italic: italic, mime: mime, ext: ext };
+}
+/** Format `@font-face` CSS rules for a discovered descriptor. */
+function formatFontFaceCss(desc) {
+    var style = desc.italic ? "italic" : "normal";
+    var fmt = desc.ext === "otf" ? "opentype" : "truetype";
+    var hex = desc.instance.toString(16).toUpperCase();
+    while (hex.length < 8) {
+        hex = "0" + hex;
+    }
+    var url = "/game/font/" + hex + "." + desc.ext;
+    var out = "@font-face { font-family: \"" + desc.family + "\"; src: url(\"" + url + "\") format(\"" + fmt + "\"); font-weight: " + desc.weight + "; font-style: " + style + "; }";
+    if (desc.postscriptName) {
+        out += "\n@font-face { font-family: \"" + desc.postscriptName + "\"; src: url(\"" + url + "\") format(\"" + fmt + "\"); font-weight: " + desc.weight + "; font-style: " + style + "; }";
+    }
+    return out;
+}
+  },
+  "./game-assets/index": function(exports, module, require) {
+"use strict";
+/**
+ * @summary Base-owned raw game asset composition entry points.
+ *
+ * Host contract: raw CSS text per stylesheet instance, raw font bytes, raw image bytes keyed by
+ * virtual asset path, and raw `.layout` resources. Base owns every transformation and policy.
+ */
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.LAUNCHER_ACTIVE_AUTOGEN_CLASSES = exports.COMPATIBILITY_HUD_STYLE_IDS = exports.COMPATIBILITY_BASE_STYLE_IDS = exports.sanitizeVirtualAssetPath = exports.sanitizeStylesheetText = exports.rewriteCssAssetUrls = exports.inlineCssAssetDataUrls = exports.detectStylesheetName = exports.compatibilityHudGradients = exports.activeAutogenStyles = exports.parseOpenTypeDescriptor = exports.formatFontFaceCss = exports.composeGameLayouts = void 0;
+exports.decodeBase64 = decodeBase64;
+exports.defaultLauncherAssetsRequest = defaultLauncherAssetsRequest;
+exports.defaultAppWindowAssetsRequest = defaultAppWindowAssetsRequest;
+exports.composeGameCss = composeGameCss;
+exports.composeRawGameLayouts = composeRawGameLayouts;
+var config_1 = require("./config");
+var css_1 = require("./css");
+var fonts_1 = require("./fonts");
+var layouts_1 = require("./layouts");
+var layouts_2 = require("./layouts");
+Object.defineProperty(exports, "composeGameLayouts", { enumerable: true, get: function () { return layouts_2.composeGameLayouts; } });
+var fonts_2 = require("./fonts");
+Object.defineProperty(exports, "formatFontFaceCss", { enumerable: true, get: function () { return fonts_2.formatFontFaceCss; } });
+Object.defineProperty(exports, "parseOpenTypeDescriptor", { enumerable: true, get: function () { return fonts_2.parseOpenTypeDescriptor; } });
+var css_2 = require("./css");
+Object.defineProperty(exports, "activeAutogenStyles", { enumerable: true, get: function () { return css_2.activeAutogenStyles; } });
+Object.defineProperty(exports, "compatibilityHudGradients", { enumerable: true, get: function () { return css_2.compatibilityHudGradients; } });
+Object.defineProperty(exports, "detectStylesheetName", { enumerable: true, get: function () { return css_2.detectStylesheetName; } });
+Object.defineProperty(exports, "inlineCssAssetDataUrls", { enumerable: true, get: function () { return css_2.inlineCssAssetDataUrls; } });
+Object.defineProperty(exports, "rewriteCssAssetUrls", { enumerable: true, get: function () { return css_2.rewriteCssAssetUrls; } });
+Object.defineProperty(exports, "sanitizeStylesheetText", { enumerable: true, get: function () { return css_2.sanitizeStylesheetText; } });
+Object.defineProperty(exports, "sanitizeVirtualAssetPath", { enumerable: true, get: function () { return css_2.sanitizeVirtualAssetPath; } });
+var config_2 = require("./config");
+Object.defineProperty(exports, "COMPATIBILITY_BASE_STYLE_IDS", { enumerable: true, get: function () { return config_2.COMPATIBILITY_BASE_STYLE_IDS; } });
+Object.defineProperty(exports, "COMPATIBILITY_HUD_STYLE_IDS", { enumerable: true, get: function () { return config_2.COMPATIBILITY_HUD_STYLE_IDS; } });
+Object.defineProperty(exports, "LAUNCHER_ACTIVE_AUTOGEN_CLASSES", { enumerable: true, get: function () { return config_2.LAUNCHER_ACTIVE_AUTOGEN_CLASSES; } });
+var B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+/** Decode base64 into bytes without relying on host/browser base64 globals. */
+function decodeBase64(input) {
+    var clean = (input || "").replace(/[^A-Za-z0-9+/=]/g, "");
+    var out = [];
+    var buffer = 0;
+    var bits = 0;
+    for (var i = 0; i < clean.length; i += 1) {
+        var ch = clean.charAt(i);
+        if (ch === "=") {
+            break;
+        }
+        var value = B64.indexOf(ch);
+        if (value === -1) {
+            continue;
+        }
+        buffer = (buffer << 6) | value;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push((buffer >> bits) & 0xff);
+        }
+    }
+    return new Uint8Array(out);
+}
+/** Parse an 8-digit hex instance identifier from a host key; returns 0 when malformed. */
+function parseInstance(value) {
+    var parsed = parseInt(String(value || "").replace(/^0x/i, ""), 16);
+    return isFinite(parsed) ? parsed : 0;
+}
+/** Minimal request for the HUD/Launcher CSS fallback cascade. */
+function defaultLauncherAssetsRequest() {
+    return { stylesheets: config_1.COMPATIBILITY_HUD_STYLE_IDS.slice(), fonts: true, assets: [], mode: "inline" };
+}
+/** Minimal request for AppWindow stylesheets (URLs are rewritten, not inlined). */
+function defaultAppWindowAssetsRequest() {
+    return { stylesheets: config_1.COMPATIBILITY_HUD_STYLE_IDS.slice(), fonts: true, assets: [], mode: "rewrite" };
+}
+/** Compose game stylesheets and font faces from raw host inputs. */
+function composeGameCss(raw) {
+    var parts = [];
+    var missing = [];
+    var inlineMode = raw.mode === "inline";
+    var fonts = raw.fonts || [];
+    for (var i = 0; i < fonts.length; i += 1) {
+        var font = fonts[i];
+        try {
+            var desc = (0, fonts_1.parseOpenTypeDescriptor)(parseInstance(font.instance), decodeBase64(font.bytesBase64));
+            if (desc) {
+                parts.push((0, fonts_1.formatFontFaceCss)(desc));
+            }
+        }
+        catch (_e) { /* malformed font bytes are skipped */ }
+    }
+    var active = {};
+    for (var i = 0; i < config_1.LAUNCHER_ACTIVE_AUTOGEN_CLASSES.length; i += 1) {
+        active[config_1.LAUNCHER_ACTIVE_AUTOGEN_CLASSES[i]] = true;
+    }
+    var sheets = raw.stylesheets || [];
+    var assets = raw.assets || {};
+    for (var i = 0; i < sheets.length; i += 1) {
+        var sheet = sheets[i];
+        var instance = parseInstance(sheet.instance);
+        var text = String(sheet.text || "");
+        var display = (0, css_1.detectStylesheetName)(instance, text);
+        var filtered = display.toLowerCase().indexOf("autogen") === 0 ? (0, css_1.activeAutogenStyles)(text, active) : (0, css_1.sanitizeStylesheetText)(text);
+        if (!filtered.replace(/^\s+|\s+$/g, "")) {
+            continue;
+        }
+        var grads = (0, css_1.compatibilityHudGradients)(filtered);
+        if (inlineMode) {
+            var result = (0, css_1.inlineCssAssetDataUrls)(grads, function (path) {
+                var asset = assets[path];
+                if (!asset || !asset.bytesBase64) {
+                    return null;
+                }
+                return "data:" + asset.mime + ";base64," + asset.bytesBase64;
+            });
+            for (var m = 0; m < result.missing.length; m += 1) {
+                if (missing.indexOf(result.missing[m]) === -1) {
+                    missing.push(result.missing[m]);
+                }
+            }
+            parts.push(result.css);
+        }
+        else {
+            parts.push((0, css_1.rewriteCssAssetUrls)(grads).css);
+        }
+    }
+    return { css: parts.join("\n"), missingAssets: missing };
+}
+/** Compose raw game layouts into the `host.gameLayouts` map consumed by native layout renderers. */
+function composeRawGameLayouts(raw) {
+    return (0, layouts_1.composeGameLayouts)(raw);
+}
+  },
+  "./game-assets/layouts": function(exports, module, require) {
+"use strict";
+/**
+ * @summary Declarative `.layout` reference resolution and bounded recursive `layoutPath` inlining.
+ *
+ * Owned by Simoder-Base UI. Simoder only delivers raw `.layout` JSON resources; control-ID
+ * selection, module merging, child ID namespacing and cycle/depth bounds live here.
+ */
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.fnv1Lower = fnv1Lower;
+exports.resolveLayoutInstance = resolveLayoutInstance;
+exports.composeLayoutTree = composeLayoutTree;
+exports.composeGameLayouts = composeGameLayouts;
+exports.isDeclarativeLayoutType = isDeclarativeLayoutType;
+var config_1 = require("./config");
+/** Multiply a 32-bit value by the FNV-1 prime modulo 2^32 without `Math.imul` (EAWebKit is ES5). */
+function fnv1Multiply(hash) {
+    var lo = hash & 0xffff;
+    var hi = (hash >>> 16) & 0xffff;
+    var product = lo * 0x0193;
+    var high = (lo * 0x0100 + hi * 0x0193 + Math.floor(product / 0x10000)) & 0xffff;
+    return ((high * 0x10000) + (product & 0xffff)) >>> 0;
+}
+/** Compute SimCity's lowercase FNV-1 filename-stem hash. */
+function fnv1Lower(stem) {
+    var lower = stem.toLowerCase();
+    var h = 0x811c9dc5;
+    for (var i = 0; i < lower.length; i += 1) {
+        h = fnv1Multiply(h) ^ lower.charCodeAt(i);
+    }
+    return h >>> 0;
+}
+function hex8(value) {
+    var hex = (value >>> 0).toString(16).toUpperCase();
+    while (hex.length < 8) {
+        hex = "0" + hex;
+    }
+    return hex;
+}
+function knownLayoutInstance(stem) {
+    var lower = stem.toLowerCase();
+    if (lower === "categorybuttonwithicon2") {
+        return 0x33b37bae;
+    }
+    if (lower === "budgetbutton") {
+        return 0xde286e0e;
+    }
+    return null;
+}
+/** Resolve a `.layout` reference (`"0x154B8B98"`, `"154B8B98"`, or `"Layouts/Palette/SpeedPanel.js"`). */
+function resolveLayoutInstance(reference) {
+    var trimmed = reference.replace(/^\s+|\s+$/g, "");
+    if (!trimmed || trimmed.length > 256 || /[^\x00-\x7f]/.test(trimmed) || trimmed.indexOf("..") !== -1 || /[:?#%\u0000]/.test(trimmed)) {
+        throw new Error("invalid layout reference '" + reference + "'");
+    }
+    var hexPart = null;
+    if (trimmed.indexOf("0x") === 0 || trimmed.indexOf("0X") === 0) {
+        hexPart = trimmed.slice(2);
+    }
+    if (hexPart !== null) {
+        if (!/^[0-9a-fA-F]{1,8}$/.test(hexPart)) {
+            throw new Error("invalid hex layout id '" + reference + "'");
+        }
+        return parseInt(hexPart, 16);
+    }
+    if (trimmed.length === 8 && /^[0-9a-fA-F]{8}$/.test(trimmed)) {
+        return parseInt(trimmed, 16);
+    }
+    var parts = trimmed.split(/[\/\\]/);
+    var name = parts[parts.length - 1] || "";
+    var stem = "";
+    if (name.length > 3 && name.slice(-3) === ".js") {
+        stem = name.slice(0, -3);
+    }
+    else if (name.length > 5 && name.slice(-5) === ".json") {
+        stem = name.slice(0, -5);
+    }
+    else {
+        throw new Error("unsupported declarative layout reference '" + reference + "'");
+    }
+    if (!stem || !/^[A-Za-z0-9_\- ]+$/.test(stem)) {
+        throw new Error("invalid layout filename '" + reference + "'");
+    }
+    var known = knownLayoutInstance(stem);
+    return known !== null ? known : fnv1Lower(stem);
+}
+function cloneJson(value) {
+    if (value === null || typeof value !== "object") {
+        return value;
+    }
+    if (Array.isArray(value)) {
+        var arr = [];
+        for (var i = 0; i < value.length; i += 1) {
+            arr.push(cloneJson(value[i]));
+        }
+        return arr;
+    }
+    var out = {};
+    var keys = Object.keys(value);
+    for (var i = 0; i < keys.length; i += 1) {
+        out[keys[i]] = cloneJson(value[keys[i]]);
+    }
+    return out;
+}
+function rawResource(resources, reference) {
+    if (Object.prototype.hasOwnProperty.call(resources, reference)) {
+        return resources[reference];
+    }
+    try {
+        var id = resolveLayoutInstance(reference);
+        var upper = hex8(id);
+        if (Object.prototype.hasOwnProperty.call(resources, upper)) {
+            return resources[upper];
+        }
+        var lower = upper.toLowerCase();
+        if (Object.prototype.hasOwnProperty.call(resources, lower)) {
+            return resources[lower];
+        }
+    }
+    catch (_e) { /* unresolved reference */ }
+    return null;
+}
+function mergeModule(template, wrapper, path) {
+    if (!template || typeof template !== "object" || Array.isArray(template)) {
+        throw new Error("module template is not an object");
+    }
+    var result = {};
+    var keys = Object.keys(template);
+    for (var i = 0; i < keys.length; i += 1) {
+        result[keys[i]] = cloneJson(template[keys[i]]);
+    }
+    var children = Array.isArray(result.children) ? result.children.slice() : [];
+    if (Array.isArray(wrapper.children)) {
+        for (var i = 0; i < wrapper.children.length; i += 1) {
+            children.push(cloneJson(wrapper.children[i]));
+        }
+    }
+    var wkeys = Object.keys(wrapper);
+    for (var i = 0; i < wkeys.length; i += 1) {
+        var key = wkeys[i];
+        if (key !== "children" && key !== "exposedProperties" && key !== "layoutPath") {
+            result[key] = cloneJson(wrapper[key]);
+        }
+    }
+    result.children = children;
+    result._module = path;
+    return result;
+}
+function namespaceChildIds(node, prefix) {
+    if (!node || typeof node !== "object") {
+        return;
+    }
+    if (Object.prototype.hasOwnProperty.call(node, "instanceID")) {
+        var idText = typeof node.instanceID === "string" ? node.instanceID : String(node.instanceID);
+        node.instanceID = fnv1Lower(prefix + "::" + idText);
+    }
+    if (Array.isArray(node.children)) {
+        for (var i = 0; i < node.children.length; i += 1) {
+            namespaceChildIds(node.children[i], prefix);
+        }
+    }
+}
+function inlineNode(node, resources, stack, count) {
+    count.value += 1;
+    if (count.value > config_1.MAX_LAYOUT_INLINE_NODES || stack.length > config_1.MAX_LAYOUT_INLINE_DEPTH) {
+        throw new Error("declarative layout graph exceeds preview bounds");
+    }
+    var path = node && typeof node.layoutPath === "string" ? node.layoutPath : "";
+    if (path && path.toLowerCase() !== "none" && !node._module) {
+        var modId = resolveLayoutInstance(path);
+        for (var i = 0; i < stack.length; i += 1) {
+            if (stack[i] === modId) {
+                throw new Error("layout module cycle detected at '" + path + "'");
+            }
+        }
+        var raw = rawResource(resources, path);
+        if (!raw) {
+            node._module = path;
+            node._missing = true;
+            node.children = [];
+            return node;
+        }
+        stack.push(modId);
+        var template = raw;
+        var wrapperIdSource = node.instanceID !== undefined ? (typeof node.instanceID === "string" ? node.instanceID : String(node.instanceID)) : hex8(modId);
+        var merged = mergeModule(template, node, path);
+        if (Array.isArray(merged.children)) {
+            for (var i = 0; i < merged.children.length; i += 1) {
+                namespaceChildIds(merged.children[i], wrapperIdSource);
+            }
+        }
+        merged = inlineNode(merged, resources, stack, count);
+        stack.pop();
+        return merged;
+    }
+    if (node && Array.isArray(node.children)) {
+        for (var i = 0; i < node.children.length; i += 1) {
+            node.children[i] = inlineNode(node.children[i], resources, stack, count);
+        }
+    }
+    return node;
+}
+function findControlId(node, controlId) {
+    if (!node || typeof node !== "object") {
+        return null;
+    }
+    if (node.controlID === controlId) {
+        return node;
+    }
+    if (Array.isArray(node.children)) {
+        for (var i = 0; i < node.children.length; i += 1) {
+            var found = findControlId(node.children[i], controlId);
+            if (found) {
+                return found;
+            }
+        }
+    }
+    return null;
+}
+/** Inline one raw layout reference, then select `#controlID` when requested. */
+function composeLayoutTree(payload, reference) {
+    var resources = payload.resources || {};
+    var hash = reference.indexOf("#");
+    var baseRef = hash === -1 ? reference : reference.slice(0, hash);
+    var controlText = hash === -1 ? "" : reference.slice(hash + 1);
+    var raw = rawResource(resources, baseRef);
+    if (raw === null) {
+        return null;
+    }
+    var inlined = inlineNode(cloneJson(raw), resources, [resolveLayoutInstance(baseRef)], { value: 0 });
+    if (!controlText) {
+        return inlined;
+    }
+    var controlId = parseInt(controlText, 10);
+    if (!isFinite(controlId)) {
+        return null;
+    }
+    return findControlId(inlined, controlId);
+}
+/** Compose all requested `gameLayouts` entries from host-delivered raw resources. */
+function composeGameLayouts(payload) {
+    var out = {};
+    if (!payload || typeof payload !== "object") {
+        return out;
+    }
+    var references = payload.references || {};
+    var keys = Object.keys(references);
+    for (var i = 0; i < keys.length; i += 1) {
+        var key = keys[i];
+        var target = references[key];
+        try {
+            var tree = composeLayoutTree(payload, target);
+            if (tree !== null) {
+                out[key] = tree;
+            }
+        }
+        catch (_e) { /* unresolved/cyclic layout omitted like the raw resolver */ }
+    }
+    return out;
+}
+/** Exposed for diagnostics/tests: verify type/group identifiers match the declarative layout contract. */
+function isDeclarativeLayoutType(typeId, groupId) {
+    return typeId === config_1.TYPE_LAYOUT && groupId === config_1.GROUP_LAYOUT;
+}
+  },
+  "./game-assets/tokenizer": function(exports, module, require) {
+"use strict";
+/**
+ * @summary CSS Syntax Level 3 compatible tokenizer with lenient recovery for retail SimCity stylesheets.
+ *
+ * The tokenizer recognizes comments, quoted strings with escapes, unquoted `url(...)` tokens,
+ * functions, identifiers, at-keywords, hashes, numbers and punctuation. It never scans raw text for
+ * literal substrings: `url(`, `}` or `/*` inside a string or comment stay part of that token.
+ */
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.tokenizeCss = tokenizeCss;
+exports.rawOf = rawOf;
+function isWhitespace(c) {
+    return c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f";
+}
+function isNewline(c) {
+    return c === "\n" || c === "\r" || c === "\f";
+}
+function isHex(c) {
+    return (c >= "0" && c <= "9") || (c >= "a" && c <= "f") || (c >= "A" && c <= "F");
+}
+function isDigit(c) {
+    return c >= "0" && c <= "9";
+}
+function isIdentStart(c) {
+    var code = c.charCodeAt(0);
+    return (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || c === "_" || code >= 0x80;
+}
+function isIdentChar(c) {
+    return isIdentStart(c) || isDigit(c) || c === "-";
+}
+function isNameChar(c) {
+    return isIdentChar(c) || isHex(c);
+}
+function fromCodePoint(code) {
+    if (code <= 0 || code > 0x10ffff) {
+        return "\ufffd";
+    }
+    if (code < 0x10000) {
+        return String.fromCharCode(code);
+    }
+    var offset = code - 0x10000;
+    return String.fromCharCode(0xd800 + (offset >> 10), 0xdc00 + (offset & 0x3ff));
+}
+/** Decode one CSS escape beginning at the backslash index, returning the value and next index. */
+function consumeEscape(src, index) {
+    var i = index + 1;
+    if (i >= src.length) {
+        return { value: "\ufffd", next: i };
+    }
+    if (isHex(src.charAt(i))) {
+        var hex = "";
+        while (i < src.length && hex.length < 6 && isHex(src.charAt(i))) {
+            hex += src.charAt(i);
+            i += 1;
+        }
+        if (i < src.length && isWhitespace(src.charAt(i))) {
+            if (src.charAt(i) === "\r" && src.charAt(i + 1) === "\n") {
+                i += 2;
+            }
+            else {
+                i += 1;
+            }
+        }
+        return { value: fromCodePoint(parseInt(hex, 16)), next: i };
+    }
+    if (isNewline(src.charAt(i))) {
+        return { value: "", next: i + 1 };
+    }
+    return { value: src.charAt(i), next: i + 1 };
+}
+function startsIdent(src, index) {
+    var c = src.charAt(index);
+    if (c === "-") {
+        var n = src.charAt(index + 1);
+        return isIdentStart(n) || n === "-" || n === "\\";
+    }
+    if (c === "\\") {
+        return index + 1 < src.length && !isNewline(src.charAt(index + 1));
+    }
+    return isIdentStart(c);
+}
+/** Consume an identifier (with escapes); returns the decoded value and next index. */
+function consumeIdent(src, index) {
+    var i = index;
+    var value = "";
+    while (i < src.length) {
+        var c = src.charAt(i);
+        if (isIdentChar(c)) {
+            value += c;
+            i += 1;
+        }
+        else if (c === "\\" && i + 1 < src.length && !isNewline(src.charAt(i + 1))) {
+            var esc = consumeEscape(src, i);
+            value += esc.value;
+            i = esc.next;
+        }
+        else {
+            break;
+        }
+    }
+    return { value: value, next: i };
+}
+/** Consume a quoted string; a newline without escape yields a bad-string token. */
+function consumeString(src, index, quote) {
+    var i = index + 1;
+    var value = "";
+    var bad = false;
+    while (i < src.length) {
+        var c = src.charAt(i);
+        if (c === quote) {
+            i += 1;
+            return { value: value, raw: src.slice(index, i), next: i, bad: false };
+        }
+        if (isNewline(c)) {
+            bad = true;
+            return { value: value, raw: src.slice(index, i), next: i, bad: true };
+        }
+        if (c === "\\") {
+            if (i + 1 >= src.length) {
+                i += 1;
+                break;
+            }
+            var next = src.charAt(i + 1);
+            if (isNewline(next)) {
+                i += (next === "\r" && src.charAt(i + 2) === "\n") ? 3 : 2;
+                continue;
+            }
+            var esc = consumeEscape(src, i);
+            value += esc.value;
+            i = esc.next;
+            continue;
+        }
+        value += c;
+        i += 1;
+    }
+    return { value: value, raw: src.slice(index, i), next: i, bad: bad };
+}
+/** Consume an unquoted url token body after `url(`; returns bad on invalid characters. */
+function consumeUrl(src, index) {
+    var i = index;
+    while (i < src.length && isWhitespace(src.charAt(i))) {
+        i += 1;
+    }
+    var value = "";
+    while (i < src.length) {
+        var c = src.charAt(i);
+        if (c === ")") {
+            i += 1;
+            return { value: value, raw: src.slice(index, i), next: i, bad: false };
+        }
+        if (isWhitespace(c)) {
+            var j = i;
+            while (j < src.length && isWhitespace(src.charAt(j))) {
+                j += 1;
+            }
+            if (j >= src.length) {
+                return { value: value, raw: src.slice(index, j), next: j, bad: false };
+            }
+            if (src.charAt(j) === ")") {
+                i = j + 1;
+                return { value: value, raw: src.slice(index, i), next: i, bad: false };
+            }
+            while (j < src.length && src.charAt(j) !== ")") {
+                j += 1;
+            }
+            if (j < src.length) {
+                j += 1;
+            }
+            return { value: value, raw: src.slice(index, j), next: j, bad: true };
+        }
+        if (c === "\"" || c === "\x27" || c === "(" || c.charCodeAt(0) <= 0x1f && !isWhitespace(c)) {
+            var j = i;
+            while (j < src.length && src.charAt(j) !== ")") {
+                j += 1;
+            }
+            if (j < src.length) {
+                j += 1;
+            }
+            return { value: value, raw: src.slice(index, j), next: j, bad: true };
+        }
+        if (c === "\\") {
+            if (i + 1 >= src.length || isNewline(src.charAt(i + 1))) {
+                var j = i;
+                while (j < src.length && src.charAt(j) !== ")") {
+                    j += 1;
+                }
+                if (j < src.length) {
+                    j += 1;
+                }
+                return { value: value, raw: src.slice(index, j), next: j, bad: true };
+            }
+            var esc = consumeEscape(src, i);
+            value += esc.value;
+            i = esc.next;
+            continue;
+        }
+        value += c;
+        i += 1;
+    }
+    return { value: value, raw: src.slice(index, i), next: i, bad: false };
+}
+/** Tokenize a stylesheet. Never throws on malformed input; recovery mirrors CSS Syntax error handling. */
+function tokenizeCss(src) {
+    var tokens = [];
+    var i = 0;
+    while (i < src.length) {
+        var start = i;
+        var c = src.charAt(i);
+        if (c === "/" && src.charAt(i + 1) === "*") {
+            var end = src.indexOf("*/", i + 2);
+            i = end === -1 ? src.length : end + 2;
+            tokens.push({ type: "comment", value: src.slice(start + 2, end === -1 ? src.length : end), raw: src.slice(start, i) });
+            continue;
+        }
+        if (isWhitespace(c)) {
+            while (i < src.length && isWhitespace(src.charAt(i))) {
+                i += 1;
+            }
+            tokens.push({ type: "whitespace", value: " ", raw: src.slice(start, i) });
+            continue;
+        }
+        if (c === "\"" || c === "\x27") {
+            var s = consumeString(src, i, c);
+            tokens.push({ type: s.bad ? "bad-string" : "string", value: s.value, raw: s.raw });
+            i = s.next;
+            continue;
+        }
+        if (c === "@" && startsIdent(src, i + 1)) {
+            var id = consumeIdent(src, i + 1);
+            i = id.next;
+            tokens.push({ type: "at-keyword", value: id.value.toLowerCase(), raw: src.slice(start, i) });
+            continue;
+        }
+        if (c === "#" && (isNameChar(src.charAt(i + 1)) || src.charAt(i + 1) === "\\")) {
+            var id = consumeIdent(src, i + 1);
+            i = id.next;
+            tokens.push({ type: "hash", value: id.value, raw: src.slice(start, i) });
+            continue;
+        }
+        if (isDigit(c) || (c === "." && isDigit(src.charAt(i + 1))) || ((c === "+" || c === "-") && (isDigit(src.charAt(i + 1)) || (src.charAt(i + 1) === "." && isDigit(src.charAt(i + 2)))))) {
+            i += 1;
+            while (i < src.length && (isDigit(src.charAt(i)) || (src.charAt(i) === "." && isDigit(src.charAt(i + 1))))) {
+                i += 1;
+            }
+            if (startsIdent(src, i)) {
+                var id = consumeIdent(src, i);
+                i = id.next;
+                tokens.push({ type: "dimension", value: src.slice(start, i), raw: src.slice(start, i) });
+                continue;
+            }
+            if (src.charAt(i) === "%") {
+                i += 1;
+                tokens.push({ type: "percentage", value: src.slice(start, i), raw: src.slice(start, i) });
+                continue;
+            }
+            tokens.push({ type: "number", value: src.slice(start, i), raw: src.slice(start, i) });
+            continue;
+        }
+        if (startsIdent(src, i)) {
+            var id = consumeIdent(src, i);
+            var value = id.value;
+            i = id.next;
+            var lower = value.toLowerCase();
+            if (lower === "url" && src.charAt(i) === "(") {
+                var j = i + 1;
+                while (j < src.length && isWhitespace(src.charAt(j))) {
+                    j += 1;
+                }
+                var q = src.charAt(j);
+                if (q === "\"" || q === "\x27") {
+                    tokens.push({ type: "function", value: "url", raw: src.slice(start, i + 1) });
+                    i += 1;
+                    continue;
+                }
+                var u = consumeUrl(src, i + 1);
+                i = u.next;
+                tokens.push({ type: u.bad ? "bad-url" : "url", value: u.value, raw: src.slice(start, i) });
+                continue;
+            }
+            if (src.charAt(i) === "(") {
+                i += 1;
+                tokens.push({ type: "function", value: lower, raw: src.slice(start, i) });
+                continue;
+            }
+            tokens.push({ type: "ident", value: value, raw: src.slice(start, i) });
+            continue;
+        }
+        var singles = {
+            "{": "lbrace", "}": "rbrace", "(": "lparen", ")": "rparen",
+            "[": "lbracket", "]": "rbracket", ":": "colon", ";": "semicolon",
+            ",": "comma"
+        };
+        if (singles[c]) {
+            i += 1;
+            tokens.push({ type: singles[c], value: c, raw: c });
+            continue;
+        }
+        i += 1;
+        tokens.push({ type: "delim", value: c, raw: c });
+    }
+    return tokens;
+}
+/** Concatenate token spellings back into CSS source. */
+function rawOf(tokens) {
+    var out = "";
+    for (var i = 0; i < tokens.length; i += 1) {
+        out += tokens[i].raw;
+    }
+    return out;
+}
+  },
   "./index": function(exports, module, require) {
 "use strict";
 /// <reference path="./css.d.ts" />
@@ -4553,20 +6348,28 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.default = applyPatch;
 var styles_css_1 = __importDefault(require("./styles.css"));
 var bridge_telemetry_1 = require("./bridge-telemetry");
+var engine_observations_1 = require("./engine-observations");
 var phase_observer_1 = require("./phase-observer");
 var scrui_adapter_1 = require("./scrui-adapter");
 var control_target_1 = require("./anchors/control-target");
 var launcher_1 = require("./anchors/launcher");
 var native_anchor_1 = require("./anchors/native-anchor");
-var native_tab_sizing_1 = require("./reconciler/native-tab-sizing");
-var main_menu_hub_1 = require("./anchors/main-menu-hub");
 var region_view_1 = require("./anchors/region-view");
-var escape_menu_1 = require("./anchors/escape-menu");
+var region_context_1 = require("./anchors/region-context");
+var region_map_claim_1 = require("./anchors/region-map-claim");
+var claim_overlay_1 = require("./anchors/claim-overlay");
+var ui_actions_1 = require("./ui-actions");
+var native_tab_sizing_1 = require("./reconciler/native-tab-sizing");
 var widgets_1 = require("./reconciler/widgets");
+var scrui_patcher_1 = require("./reconciler/scrui-patcher");
+var scrui_target_1 = require("./anchors/scrui-target");
+var loading_status_1 = require("./loading-status");
 var patch_events_1 = require("./patch-events");
+var limits_1 = require("./limits");
 var native_layout_registry_1 = require("./reconciler/native-layout-registry");
 var split_stage_1 = require("./reconciler/split-stage");
 var index_1 = require("./custom/index");
+var index_2 = require("./game-assets/index");
 function ensureStyles(doc) {
     var existing = doc.getElementById("simoder-ui-styles");
     if (existing) {
@@ -4598,10 +6401,50 @@ function ensureGameStylesFallback(doc, gameCss) {
     (doc.head || doc.body).appendChild(style);
     return true;
 }
-function hasNativeGameStyles(doc) {
-    if (typeof window !== "undefined" && window.__simoderMockPhase === "app.window") {
-        return true;
+function isAppWindowContext() {
+    return typeof window !== "undefined" && !!window.__simoderAppWindowId;
+}
+/** Fetch raw CSS/font payload from the AppWindow host raw-asset endpoint (same-origin XHR). */
+function fetchRawGameAssets(request) {
+    if (typeof XMLHttpRequest === "undefined") {
+        return null;
     }
+    var sheets = [];
+    for (var i = 0; i < request.stylesheets.length; i += 1) {
+        var hex = request.stylesheets[i].toString(16).toUpperCase();
+        while (hex.length < 8) {
+            hex = "0" + hex;
+        }
+        sheets.push(hex);
+    }
+    var url = "/game/raw/assets.json?mode=" + request.mode + "&stylesheets=" + sheets.join(",");
+    if (request.fonts) {
+        url += "&fonts=1";
+    }
+    try {
+        var xhr = new XMLHttpRequest();
+        xhr.open("GET", url, false);
+        xhr.send(null);
+        if (xhr.status !== 200 || !xhr.responseText) {
+            return null;
+        }
+        return JSON.parse(xhr.responseText);
+    }
+    catch (_e) {
+        return null;
+    }
+}
+/** Resolve the raw asset request Base must ask the host for, if any. */
+function assetRequestFor(host, doc, request) {
+    if (request) {
+        return request;
+    }
+    if (hasNativeGameStyles(doc)) {
+        return null;
+    }
+    return isAppWindowContext() ? (0, index_2.defaultAppWindowAssetsRequest)() : (0, index_2.defaultLauncherAssetsRequest)();
+}
+function hasNativeGameStyles(doc) {
     if (doc.getElementById("simoder-game-css-fallback")) {
         return true;
     }
@@ -4625,46 +6468,6 @@ function hasNativeGameStyles(doc) {
     }
     return false;
 }
-function applySkipIntroIfRequested(host, packet) {
-    var w = window;
-    var sim = w.simcity || null;
-    if (packet.skipIntro !== true || !sim) {
-        return;
-    }
-    if (sim.cLauncher3D) {
-        sim.cLauncher3D.mSkipIntroMovie = true;
-    }
-    if (sim.gSessionManager && typeof sim.gSessionManager.SetSkipMovie === "function") {
-        sim.gSessionManager.SetSkipMovie(true);
-    }
-    if (!host.skipIntroPatched && sim.cCurtainUIHandler && sim.cCurtainUIHandler.prototype) {
-        host.skipIntroPatched = true;
-        var curtainProto = sim.cCurtainUIHandler.prototype;
-        curtainProto.Show = function () {
-            if (sim.cLauncher3D) {
-                sim.cLauncher3D.mSkipIntroMovie = true;
-            }
-            if (sim.gSessionManager && typeof sim.gSessionManager.SetSkipMovie === "function") {
-                sim.gSessionManager.SetSkipMovie(true);
-            }
-            if (typeof this.OnIntroMovieStop === "function") {
-                this.OnIntroMovieStop();
-            }
-        };
-        curtainProto.PlayIntroMovie = function () {
-            this.mMoviePlaying = false;
-            if (typeof this.DestroyListeners === "function") {
-                this.DestroyListeners();
-            }
-            if (typeof this.OnIntroMovieStop === "function") {
-                this.OnIntroMovieStop();
-            }
-        };
-    }
-    if (sim.gCurtainUIHandler && sim.gCurtainUIHandler.mMoviePlaying && typeof sim.gCurtainUIHandler.StopIntroMovie === "function") {
-        sim.gCurtainUIHandler.StopIntroMovie();
-    }
-}
 function slotClassFor(viewName, slotName) {
     if (slotName === "window.root") {
         return "simoder-app-window-slot";
@@ -4674,6 +6477,9 @@ function slotClassFor(viewName, slotName) {
     }
     if (slotName === "region.actions") {
         return "simoder-slot-region";
+    }
+    if (slotName === "loading.status") {
+        return "simoder-slot-loading";
     }
     if (slotName === "hud.top") {
         return "simoder-slot-hud-top";
@@ -4697,7 +6503,7 @@ function positionSlotContainer(host, doc, container, viewName, slotName) {
         return;
     }
     if (slotName === "region.actions") {
-        (0, region_view_1.positionRegionSlot)(host, doc, container);
+        (0, region_view_1.positionRegionSlot)(host, doc, container, viewName);
         return;
     }
     if (slotName !== "menu.actions") {
@@ -4748,18 +6554,6 @@ function positionSlotContainer(host, doc, container, viewName, slotName) {
                 control.SetPosition(Math.round(a.left - b.left), Math.round(a.top - b.top), control.mWidth, control.mHeight);
             }
         }
-    }
-    else if (viewName === "main.menu") {
-        (0, main_menu_hub_1.positionMainMenuSlot)(host, doc, container);
-    }
-    else if (viewName === "ingame.options") {
-        var esc = (0, escape_menu_1.findInGameEscapeMenu)();
-        if (!esc) {
-            container.style.display = "none";
-            (0, escape_menu_1.removeVanillaEscButton)(doc);
-            return;
-        }
-        (0, escape_menu_1.mountVanillaEscButton)(doc, container, esc);
     }
 }
 /** @summary Synchronize native modal control hit testing with its current DOM position. */
@@ -4908,6 +6702,7 @@ function applyPatch(rawPacket) {
                 revision: -1,
                 reloadGen: -1,
                 lastPhase: "",
+                currentPhase: "",
                 events: [],
                 consoleLogs: [],
                 activeModalClose: null,
@@ -4917,17 +6712,34 @@ function applyPatch(rawPacket) {
             };
         }
         var host_1 = w.__simoderUiHost;
+        (0, limits_1.applyUiLimits)(host_1, packet);
         host_1.consoleLogs = host_1.consoleLogs || [];
-        (0, bridge_telemetry_1.installTelemetryHooks)(host_1);
-        (0, scrui_adapter_1.installCameraInputGuard)();
-        if (!host_1.customResizeBound && typeof window !== "undefined" && typeof window.addEventListener === "function") {
-            host_1.customResizeBound = true;
-            window.addEventListener("resize", function () {
-                (0, index_1.syncCustomLayouts)(host_1, doc_1);
-            }, false);
-        }
+        // Generic page-side hook for the host QA transport: the host forwards a requested
+        // action id without interpreting it; Base owns the action semantics (for example
+        // `intro.skip`). The hook is idempotent and refreshed on every sync.
+        w.__simoderBaseUiAction = function (actionId, enabled) {
+            var actions = {};
+            actions[String(actionId)] = enabled === true;
+            return (0, ui_actions_1.applyUiActions)(host_1, { uiActions: actions });
+        };
         var obs = (0, phase_observer_1.observeCurrentViews)(host_1);
+        // The calling document's phase, read by action payload selection (region-context.ts).
+        host_1.currentPhase = obs.phase;
+        if (obs.phase !== "main.menu") {
+            // The region actions slot lives inside the region window; hide it as soon as the
+            // game leaves the menu so it cannot leak over the loading screen.
+            (0, region_context_1.hideRegionActions)(doc_1);
+        }
+        // The remembered copy may still feed reported region context in `ingame.options`;
+        // `open_region_mods` action values ignore it outside `main.menu`/`loading` (region-context.ts).
+        if (obs.phase !== "main.menu" && obs.phase !== "loading" && obs.phase !== "ingame.options" && obs.phase.indexOf("ingame.") !== 0) {
+            (0, region_context_1.forgetRememberedRegionContext)();
+        }
         if (packet.op === "observe") {
+            var observedContext = (0, region_context_1.resolveReportedRegionContext)(host_1, obs.phase, region_view_1.findLiveRegionContext);
+            if (observedContext && (obs.phase === "main.menu" || obs.phase === "loading")) {
+                (0, region_context_1.rememberRegionContext)(observedContext);
+            }
             (0, index_1.syncCustomLayouts)(host_1, doc_1);
             syncNativeModalControls(host_1);
             return JSON.stringify({
@@ -4935,26 +6747,72 @@ function applyPatch(rawPacket) {
                 observation: obs,
                 events: [],
                 consoleLogs: [],
-                activeRegionId: (host_1.activeRegionContext && host_1.activeRegionContext.regionId) ? String(host_1.activeRegionContext.regionId) : null,
+                activeRegionId: (observedContext && observedContext.regionId) ? String(observedContext.regionId) : null,
+                activeRegionTemplate: (observedContext && observedContext.templateName) ? String(observedContext.templateName) : null,
+                activeCityUid: (0, region_view_1.resolveActiveCityUid)(observedContext),
                 needsGameCss: !hasNativeGameStyles(doc_1),
+                gameAssetsRequestV1: assetRequestFor(host_1, doc_1, null),
             });
         }
         if (!doc_1.body) {
             return JSON.stringify({ ok: false, error: "document.body unavailable" });
         }
+        (0, bridge_telemetry_1.installTelemetryHooks)(host_1);
+        (0, scrui_adapter_1.installCameraInputGuard)();
+        if (!host_1.customResizeBound && typeof window.addEventListener === "function") {
+            host_1.customResizeBound = true;
+            window.addEventListener("resize", function () {
+                (0, index_1.syncCustomLayouts)(host_1, doc_1);
+                (0, loading_status_1.positionLoadingStatus)(doc_1);
+            }, false);
+        }
+        (0, bridge_telemetry_1.installEngineObservationHook)(host_1, (0, scrui_adapter_1.getUiManager)());
         var gameLayoutsChanged = false;
         if (packet.op === "sync") {
-            var layouts = packet.gameLayouts && typeof packet.gameLayouts === "object" ? packet.gameLayouts : {};
+            var layouts = {};
+            if (packet.gameLayoutsRaw && typeof packet.gameLayoutsRaw === "object") {
+                layouts = (0, index_2.composeRawGameLayouts)(packet.gameLayoutsRaw);
+            }
+            else if (packet.gameLayouts && typeof packet.gameLayouts === "object") {
+                layouts = packet.gameLayouts;
+            }
             var layoutFingerprint = JSON.stringify(layouts);
             gameLayoutsChanged = host_1.gameLayoutFingerprint !== layoutFingerprint;
             host_1.gameLayoutFingerprint = layoutFingerprint;
             host_1.gameLayouts = layouts;
         }
         var gameCssChanged = false;
-        if (typeof packet.gameCss === "string" && packet.gameCss.length > 0) {
+        var assetsRequest = null;
+        var rawCss = packet.gameCssRaw && typeof packet.gameCssRaw === "object" ? packet.gameCssRaw : null;
+        if (rawCss) {
+            var composed = (0, index_2.composeGameCss)(rawCss);
+            var pending = host_1.pendingGameAssetRequest;
+            var sameAsPending = !!pending && composed.missingAssets.length > 0 && pending.assets.join("|") === composed.missingAssets.join("|");
+            if (composed.missingAssets.length === 0 || sameAsPending) {
+                host_1.pendingGameAssetRequest = null;
+                if (composed.css) {
+                    gameCssChanged = ensureGameStylesFallback(doc_1, composed.css);
+                }
+            }
+            else {
+                assetsRequest = { stylesheets: [], fonts: false, assets: composed.missingAssets.slice(), mode: "inline" };
+                host_1.pendingGameAssetRequest = assetsRequest;
+            }
+        }
+        else if (typeof packet.gameCss === "string" && packet.gameCss.length > 0) {
             gameCssChanged = ensureGameStylesFallback(doc_1, packet.gameCss);
         }
-        applySkipIntroIfRequested(host_1, packet);
+        else if (isAppWindowContext() && !hasNativeGameStyles(doc_1)) {
+            var fetched = fetchRawGameAssets((0, index_2.defaultAppWindowAssetsRequest)());
+            if (fetched) {
+                var composed = (0, index_2.composeGameCss)(fetched);
+                if (composed.css) {
+                    gameCssChanged = ensureGameStylesFallback(doc_1, composed.css);
+                }
+            }
+        }
+        (0, ui_actions_1.applyUiActions)(host_1, packet);
+        var claimOverlayV1 = (0, claim_overlay_1.applyClaimOverlay)(window.simcity, packet.claimOverlay);
         if (!host_1.escBound && doc_1.addEventListener) {
             host_1.escBound = true;
             doc_1.addEventListener("keydown", function (e) {
@@ -4974,18 +6832,62 @@ function applyPatch(rawPacket) {
                 active.push(patches[i]);
             }
         }
+        // @summary Native-chrome patches stay registered regardless of phase so panels that the
+        // game constructs ahead of time (city HUD, ESC menu, hub layout) are patched frame 0.
+        var nativeItems = [];
+        for (var i = 0; i < patches.length; i += 1) {
+            var candidate = patches[i];
+            if (!(0, scrui_target_1.isNativeChromePatch)(candidate)) {
+                continue;
+            }
+            nativeItems.push({
+                patchId: candidate.patchId,
+                ownerModId: candidate.ownerModId,
+                ownerGeneration: candidate.ownerGeneration,
+                view: candidate.view,
+                slot: candidate.slot || "menu.actions",
+                op: candidate.op || "append",
+                target: candidate.target,
+                priority: candidate.priority,
+                node: candidate.node,
+                emit: (0, patch_events_1.eventsForGeneration)(candidate.ownerGeneration),
+            });
+        }
+        host_1.activeNativePatches = nativeItems;
         var reqReloadGen = typeof packet.reloadGen === "number" ? packet.reloadGen : 0;
         var needsReconcile = gameCssChanged || gameLayoutsChanged || host_1.revision !== packet.revision || host_1.lastPhase !== obs.phase || host_1.reloadGen !== reqReloadGen;
-        if (!needsReconcile && active.length > 0 && !doc_1.getElementById("simoder-patch-" + active[0].patchId)) {
+        var loadingStage = obs.loading ? obs.loading.stage : "";
+        var loadingProgress = obs.loading ? obs.loading.progress : null;
+        var loadingOwner = obs.loading && obs.loading.visible ? (0, phase_observer_1.getLoadingStatusOwner)() : null;
+        var loadingSlot = loadingOwner ? doc_1.getElementById("simoder-slot-loading-loading_status") : null;
+        if (host_1.lastLoadingStage !== loadingStage || host_1.lastLoadingProgress !== loadingProgress
+            || host_1.lastLoadingOwner !== loadingOwner
+            || (loadingOwner && (!loadingSlot || loadingSlot.parentNode !== loadingOwner))
+            || (obs.loading && host_1.lastLoadingLocale !== obs.locale)) {
             needsReconcile = true;
         }
-        if (obs.phase !== "main.menu") {
-            (0, main_menu_hub_1.removeVanillaHubButton)(doc_1);
+        var missingDomPatch = false;
+        for (var i = 0; i < active.length; i += 1) {
+            if (!(0, scrui_target_1.isNativeChromePatch)(active[i]) && active[i].op !== "modify_props") {
+                if (!doc_1.getElementById("simoder-patch-" + active[i].patchId)) {
+                    missingDomPatch = true;
+                }
+                break;
+            }
+        }
+        if (!needsReconcile && missingDomPatch) {
+            needsReconcile = true;
+        }
+        // Keep the region identity through `loading`: Simoder needs the active region while the
+        // engine opens the saved site-0 state (shared donor alias) for a city load.
+        if ((0, region_context_1.shouldClearRegionContext)(obs.phase)) {
             (0, region_view_1.clearRegionTileButtons)(doc_1);
             host_1.activeRegionContext = null;
         }
+        // Unclaimed custom-region boxes carry the local creatorId; keep Claim reachable.
+        (0, region_map_claim_1.installRegionMapClaimRouting)(window.simcity);
         if (obs.phase !== "ingame.options") {
-            (0, escape_menu_1.removeVanillaEscButton)(doc_1);
+            (0, scrui_patcher_1.restoreLivePatches)(host_1, obs.phase);
         }
         if (needsReconcile) {
             ensureStyles(doc_1);
@@ -5019,6 +6921,9 @@ function applyPatch(rawPacket) {
             (0, native_layout_registry_1.releaseMountLayouts)(host_1);
             (0, index_1.closeCustomComboPortal)(host_1, doc_1);
             host_1.activeModalClose = null;
+            var renderNativeChild = function (patchId, childNode, emitFn) {
+                return (0, widgets_1.renderDeclarativeNode)(host_1, doc_1, patchId, childNode, emitFn);
+            };
             var oldSlots = doc_1.querySelectorAll ? doc_1.querySelectorAll("[data-simoder-slot]") : [];
             for (var i = 0; i < oldSlots.length; i += 1) {
                 if (oldSlots[i].parentNode) {
@@ -5031,15 +6936,18 @@ function applyPatch(rawPacket) {
             }
             for (var i = 0; i < active.length; i += 1) {
                 var p = active[i];
+                if ((0, scrui_target_1.isNativeChromePatch)(p)) {
+                    continue;
+                }
                 if (p.op === "modify_props") {
                     (0, control_target_1.applyModifyProps)((0, control_target_1.resolvePatchTarget)(doc_1, p.target), p.node);
                     continue;
                 }
                 var emit = (0, patch_events_1.eventsForGeneration)(p.ownerGeneration);
+                var slotName = p.slot || "menu.actions";
                 if (p.slot === "modal.overlay" && p.node && p.node.action) {
                     host_1.activeModalClose = { patchId: p.patchId, action: p.node.action, emit: emit };
                 }
-                var slotName = p.slot || "menu.actions";
                 var container = ensureSlotContainer(host_1, doc_1, obs.phase, slotName);
                 var wrapper = (0, widgets_1.renderDeclarativeNode)(host_1, doc_1, p.patchId, p.node, emit);
                 wrapper.id = "simoder-patch-" + p.patchId;
@@ -5071,6 +6979,10 @@ function applyPatch(rawPacket) {
                 }
                 positionSlotContainer(host_1, doc_1, container, obs.phase, slotName);
             }
+            (0, scrui_patcher_1.syncScruiPatches)(host_1, doc_1, nativeItems, renderNativeChild, true, obs.phase, obs.activeViews);
+            (0, loading_status_1.renderLoadingStatus)(host_1, doc_1, obs, loadingOwner, function () {
+                return ensureSlotContainer(host_1, doc_1, "loading", "loading.status");
+            });
             fitModalScrollPanels(host_1, doc_1);
             (0, index_1.syncCustomLayouts)(host_1, doc_1);
             if (typeof setTimeout === "function") {
@@ -5081,6 +6993,10 @@ function applyPatch(rawPacket) {
             host_1.revision = packet.revision;
             host_1.reloadGen = reqReloadGen;
             host_1.lastPhase = obs.phase;
+            host_1.lastLoadingStage = loadingStage;
+            host_1.lastLoadingProgress = loadingProgress;
+            host_1.lastLoadingLocale = obs.locale;
+            host_1.lastLoadingOwner = loadingOwner;
             if (focusRestore && doc_1.querySelector) {
                 var restoredWrap = doc_1.querySelector("[data-simoder-target='" + focusRestore.target.replace(/'/g, "") + "']");
                 var restoredInp = restoredWrap && restoredWrap.querySelector ? restoredWrap.querySelector("input") : null;
@@ -5102,10 +7018,10 @@ function applyPatch(rawPacket) {
         }
         else {
             var safePhase = obs.phase.replace(/[^a-zA-Z0-9_-]/g, "_");
-            var actionsSlot = doc_1.getElementById("simoder-slot-" + safePhase + "-menu_actions");
-            if (actionsSlot) {
-                positionSlotContainer(host_1, doc_1, actionsSlot, obs.phase, "menu.actions");
-            }
+            var renderNativeChild = function (patchId, childNode, emitFn) {
+                return (0, widgets_1.renderDeclarativeNode)(host_1, doc_1, patchId, childNode, emitFn);
+            };
+            (0, scrui_patcher_1.syncScruiPatches)(host_1, doc_1, host_1.activeNativePatches || [], renderNativeChild, false, obs.phase, obs.activeViews);
             var regionSlot = doc_1.getElementById("simoder-slot-" + safePhase + "-region_actions");
             if (regionSlot) {
                 positionSlotContainer(host_1, doc_1, regionSlot, obs.phase, "region.actions");
@@ -5116,13 +7032,29 @@ function applyPatch(rawPacket) {
             (0, index_1.syncCustomLayouts)(host_1, doc_1);
         }
         syncNativeModalControls(host_1);
+        var reportedContext = (0, region_context_1.resolveReportedRegionContext)(host_1, obs.phase, region_view_1.findLiveRegionContext);
+        if (reportedContext && (obs.phase === "main.menu" || obs.phase === "loading")) {
+            (0, region_context_1.rememberRegionContext)(reportedContext);
+        }
+        if (needsReconcile) {
+            (0, loading_status_1.traceLoadingSurface)(host_1, doc_1, loadingOwner, obs.loading);
+        }
         return JSON.stringify({
             ok: true,
             observation: obs,
             events: host_1.events.splice(0, host_1.events.length),
+            engineEventsV1: (0, engine_observations_1.drainEngineObservations)(host_1),
+            claimOverlayV1: claimOverlayV1,
+            cityReadinessV1: (0, phase_observer_1.observeCityReadiness)(host_1, obs),
+            loadingWorkV1: obs.loading && obs.loading.work ? obs.loading.work : null,
+            loadingStageV1: obs.loading ? obs.loading.stage : null,
             consoleLogs: host_1.consoleLogs.splice(0, host_1.consoleLogs.length),
-            activeRegionId: (host_1.activeRegionContext && host_1.activeRegionContext.regionId) ? String(host_1.activeRegionContext.regionId) : null,
+            activeRegionId: (reportedContext && reportedContext.regionId) ? String(reportedContext.regionId) : null,
+            activeRegionTemplate: (reportedContext && reportedContext.templateName) ? String(reportedContext.templateName) : null,
+            activeCityUid: (0, region_view_1.resolveActiveCityUid)(reportedContext),
             needsGameCss: !hasNativeGameStyles(doc_1),
+            gameAssetsRequestV1: assetRequestFor(host_1, doc_1, assetsRequest),
+            limitsTelemetry: (0, limits_1.uiLimitsTelemetry)(host_1),
         });
     }
     catch (err) {
@@ -5130,22 +7062,442 @@ function applyPatch(rawPacket) {
     }
 }
   },
+  "./launcher-loading-work": function(exports, module, require) {
+"use strict";
+/** Count the work tracked by the game's launcher warm-up process. */
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.observeLauncherLoadingWork = observeLauncherLoadingWork;
+/** Read either the active data batch or the three controllers that gate it. */
+function observeLauncherLoadingWork(launcher) {
+    if (!launcher || launcher.mPreloadDone === true) {
+        return null;
+    }
+    var loader = launcher.mLoader;
+    var entries = loader && loader.mPreloadEntries;
+    var pending = loader && loader.mToPreload;
+    if (loader && typeof loader.mPreloadId === "number" && loader.mPreloadId > 0
+        && Array.isArray(entries) && Array.isArray(pending)
+        && entries.length > 0 && entries.length <= 64 && pending.length === entries.length) {
+        var completed_1 = 0;
+        for (var i = 0; i < entries.length; i += 1) {
+            if (!entries[i] || typeof entries[i] !== "object") {
+                return null;
+            }
+            if (pending[i] === null) {
+                completed_1 += 1;
+            }
+            else if (pending[i] !== entries[i]) {
+                return null;
+            }
+        }
+        return { stage: "launcher-data", completed: completed_1, total: entries.length };
+    }
+    var timers = launcher.mPreloadTimers;
+    var panels = launcher.mPanels;
+    if (!panels || !timers || timers.preload == null) {
+        return null;
+    }
+    var gated = [panels.MY_GAMES_PANEL, panels.PROFILE_PANEL, panels.SIMCITYWORLD_MENU];
+    var completed = 0;
+    for (var i = 0; i < gated.length; i += 1) {
+        if (!gated[i] || typeof gated[i] !== "object") {
+            return null;
+        }
+        if (gated[i].controller) {
+            completed += 1;
+        }
+    }
+    // The timer handle can outlive the barrier. A fully open barrier no longer describes the stage.
+    return completed < gated.length ? { stage: "launcher-panels", completed: completed, total: gated.length } : null;
+}
+  },
+  "./limits": function(exports, module, require) {
+"use strict";
+/**
+ * Host-provided Base UI budgets and observable drop/truncation telemetry.
+ *
+ * The host may supply `packet.limits.events` in a UI sync packet; values are validated, clamped
+ * to the documented safe ranges, and invalid/unknown fields are reported. Without host-supplied
+ * limits the documented defaults below apply. Event-queue drops and console-log drops/truncations
+ * are counted so they are observable in `limitsTelemetry` instead of silently disappearing.
+ */
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.resolveUiLimits = resolveUiLimits;
+exports.ensureUiLimits = ensureUiLimits;
+exports.applyUiLimits = applyUiLimits;
+exports.recordLimitDrop = recordLimitDrop;
+exports.recordLimitTruncation = recordLimitTruncation;
+exports.uiLimitsTelemetry = uiLimitsTelemetry;
+var EVENT_SPECS = [
+    { key: "queue", fallback: 64, min: 1, max: 4096 },
+    { key: "consoleLogEntries", fallback: 64, min: 1, max: 4096 },
+    { key: "consoleMessageLength", fallback: 512, min: 16, max: 16384 },
+    { key: "bridgeRecords", fallback: 512, min: 16, max: 16384 },
+];
+var MAX_DIAGNOSTICS = 8;
+/** Test whether a value is a finite integer. */
+function isInteger(value) {
+    return typeof value === "number" && isFinite(value) && Math.floor(value) === value;
+}
+/** Build one fresh default event-budget table. */
+function defaultEvents() {
+    return { queue: 64, consoleLogEntries: 64, consoleMessageLength: 512, bridgeRecords: 512 };
+}
+/** Append one bounded configuration diagnostic. */
+function diagnose(config, kind, message) {
+    config[kind] += 1;
+    if (config.diagnostics.length < MAX_DIAGNOSTICS) {
+        config.diagnostics.push(message);
+    }
+}
+/** Validate and resolve host-provided UI limits against documented defaults and safe ranges. */
+function resolveUiLimits(raw, config) {
+    var resolved = { events: defaultEvents() };
+    if (raw === undefined || raw === null) {
+        return resolved;
+    }
+    if (typeof raw !== "object" || Object.prototype.toString.call(raw) === "[object Array]") {
+        diagnose(config, "invalid", "limits: expected object");
+        return resolved;
+    }
+    for (var area in raw) {
+        if (!Object.prototype.hasOwnProperty.call(raw, area)) {
+            continue;
+        }
+        if (area !== "events") {
+            diagnose(config, "unknown", "limits." + area + ": unknown area");
+        }
+    }
+    var events = raw.events;
+    if (events === undefined || events === null) {
+        return resolved;
+    }
+    if (typeof events !== "object" || Object.prototype.toString.call(events) === "[object Array]") {
+        diagnose(config, "invalid", "limits.events: expected object");
+        return resolved;
+    }
+    for (var i = 0; i < EVENT_SPECS.length; i += 1) {
+        var spec = EVENT_SPECS[i];
+        var value = events[spec.key];
+        if (value === undefined || value === null) {
+            continue;
+        }
+        var label = "limits.events." + spec.key;
+        if (!isInteger(value)) {
+            diagnose(config, "invalid", label + ": expected integer");
+        }
+        else if (value < spec.min || value > spec.max) {
+            var clamped = Math.max(spec.min, Math.min(spec.max, value));
+            resolved.events[spec.key] = clamped;
+            diagnose(config, "clamped", label + ": " + String(value) + " -> " + String(clamped));
+        }
+        else {
+            resolved.events[spec.key] = value;
+        }
+    }
+    for (var key in events) {
+        if (!Object.prototype.hasOwnProperty.call(events, key)) {
+            continue;
+        }
+        var known = false;
+        for (var i = 0; i < EVENT_SPECS.length; i += 1) {
+            if (EVENT_SPECS[i].key === key) {
+                known = true;
+            }
+        }
+        if (!known) {
+            diagnose(config, "unknown", "limits.events." + key + ": unknown limit");
+        }
+    }
+    return resolved;
+}
+/** Ensure the drop/truncation counters exist on one UI host. */
+function ensureTelemetry(host) {
+    if (!host.limitsTelemetry) {
+        host.limitsTelemetry = { eventQueueDropped: 0, consoleLogsDropped: 0, consoleLogsTruncated: 0 };
+    }
+    return host.limitsTelemetry;
+}
+/** Resolve or reuse the host budgets without requiring a new packet. */
+function ensureUiLimits(host) {
+    ensureTelemetry(host);
+    if (!host.limits) {
+        host.limitsConfig = { invalid: 0, clamped: 0, unknown: 0, diagnostics: [] };
+        host.limits = resolveUiLimits(null, host.limitsConfig);
+    }
+    return host.limits;
+}
+/** Apply host-provided `packet.limits` (if present) before hooks or patches run. */
+function applyUiLimits(host, packet) {
+    ensureTelemetry(host);
+    var source = packet && typeof packet === "object" ? packet.limits : null;
+    if (source !== undefined && source !== null) {
+        var config = { invalid: 0, clamped: 0, unknown: 0, diagnostics: [] };
+        host.limitsConfig = config;
+        host.limits = resolveUiLimits(source, config);
+    }
+    return ensureUiLimits(host);
+}
+/** Count one bounded event/log drop for observable telemetry. */
+function recordLimitDrop(host, key, count) {
+    if (count === void 0) { count = 1; }
+    var telemetry = ensureTelemetry(host);
+    telemetry[key] += count;
+}
+/** Count one bounded console-message truncation for observable telemetry. */
+function recordLimitTruncation(host, key, count) {
+    if (count === void 0) { count = 1; }
+    var telemetry = ensureTelemetry(host);
+    telemetry[key] += count;
+}
+/** Build a detached telemetry snapshot for the UI sync reply. */
+function uiLimitsTelemetry(host) {
+    var limits = ensureUiLimits(host);
+    var telemetry = ensureTelemetry(host);
+    var config = host.limitsConfig || { invalid: 0, clamped: 0, unknown: 0, diagnostics: [] };
+    return {
+        limits: {
+            queue: limits.events.queue,
+            consoleLogEntries: limits.events.consoleLogEntries,
+            consoleMessageLength: limits.events.consoleMessageLength,
+            bridgeRecords: limits.events.bridgeRecords,
+        },
+        config: {
+            invalid: config.invalid,
+            clamped: config.clamped,
+            unknown: config.unknown,
+            diagnostics: config.diagnostics.slice(0, MAX_DIAGNOSTICS),
+        },
+        eventQueueDropped: telemetry.eventQueueDropped,
+        consoleLogsDropped: telemetry.consoleLogsDropped,
+        consoleLogsTruncated: telemetry.consoleLogsTruncated,
+    };
+}
+  },
+  "./loading-status": function(exports, module, require) {
+"use strict";
+/**
+ * Loading-window status model for `Simoder-Base` (strict ES5 compatible).
+ *
+ * Derives a coarse, truthful loading stage from observable signals only, normalizes any
+ * measured progress (0..1) so a percentage is shown only when a reliable measurement exists,
+ * and resolves a localized status label for the Base-owned loading window.
+ *
+ * The loading window is rendered directly by the applicator (independent of the Luau `i18n`
+ * service), so this module carries a minimal `en`/`pl` mirror of the canonical keys below.
+ * The authoritative localized strings live in `locs/*.toon` and are resolved through the same
+ * `i18n.t(key, params?)` path for any Luau-driven consumer.
+ */
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.LOADING_STATUS_KEYS = void 0;
+exports.primaryLanguage = primaryLanguage;
+exports.resolveLoadingStatusLabel = resolveLoadingStatusLabel;
+exports.deriveLoadingStage = deriveLoadingStage;
+exports.positionLoadingStatus = positionLoadingStatus;
+exports.renderLoadingStatus = renderLoadingStatus;
+exports.traceLoadingSurface = traceLoadingSurface;
+var bridge_telemetry_1 = require("./bridge-telemetry");
+var phase_observer_1 = require("./phase-observer");
+var scrui_forms_1 = require("./reconciler/scrui-forms");
+/** Canonical i18n keys (mirror of `locs/*.toon`). */
+exports.LOADING_STATUS_KEYS = {
+    init: "loadingStatusInit",
+    "launcher-panels": "loadingStatusLauncherPanels",
+    "launcher-data": "loadingStatusLauncherData",
+    waiting: "loadingStatusWaiting",
+    "region-terrain": "loadingStatusRegionTerrain",
+    finalizing: "loadingStatusFinalizing",
+    complete: "loadingStatusComplete",
+    error: "loadingStatusError",
+};
+var LOCALE_TABLE = {
+    en: {
+        loadingStatusInit: "Initializing\u2026",
+        loadingStatusLauncherPanels: "Preparing menu panels\u2026",
+        loadingStatusLauncherData: "Preparing menu data\u2026",
+        loadingStatusWaiting: "Loading\u2026",
+        loadingStatusRegionTerrain: "Preparing region terrain\u2026",
+        loadingStatusFinalizing: "Finalizing\u2026",
+        loadingStatusComplete: "Ready",
+        loadingStatusError: "Load failed",
+    },
+    pl: {
+        loadingStatusInit: "Inicjalizacja\u2026",
+        loadingStatusLauncherPanels: "Przygotowywanie paneli menu\u2026",
+        loadingStatusLauncherData: "Przygotowywanie danych menu\u2026",
+        loadingStatusWaiting: "Wczytywanie\u2026",
+        loadingStatusRegionTerrain: "Przygotowywanie terenu regionu\u2026",
+        loadingStatusFinalizing: "Ko\u0144czenie\u2026",
+        loadingStatusComplete: "Gotowe",
+        loadingStatusError: "Nie uda\u0142o si\u0119 wczyta\u0107",
+    },
+};
+var DEFAULT_LOCALE = "en";
+/** Reduce a BCP-47 locale (`en-us`, `pl-pl`) to its primary language tag (`en`, `pl`). */
+function primaryLanguage(locale) {
+    var raw = String(locale || "").toLowerCase();
+    var dash = raw.indexOf("-");
+    return dash === -1 ? raw : raw.slice(0, dash);
+}
+/**
+ * Resolve the localized status label for a loading stage.
+ * Falls back `game_locale -> primary_language -> en -> key`, matching the BCP-47 chain in
+ * `scripts/services/i18n.luau` for the limited set of loading statuses.
+ */
+function resolveLoadingStatusLabel(locale, stage) {
+    var key = exports.LOADING_STATUS_KEYS[stage];
+    var lang = primaryLanguage(locale);
+    var table = LOCALE_TABLE[lang] || LOCALE_TABLE[DEFAULT_LOCALE];
+    return (table && table[key]) || key;
+}
+/**
+ * Derive the coarse loading stage from observed signals.
+ *
+ * - `init`: preload has not finished yet (launch-time preload curtain).
+ * - `waiting`: city/region loading screen is visible and finalization is not yet complete.
+ * - `region-terrain`: the loading screen is displaying its terrain export indicator.
+ * - `finalizing`: launcher data is ready or the engine has finished while the loading surface remains open.
+ * - `error`: the launcher reported that its startup data request batch failed.
+ * - `complete`: preload finished and no loading screen is visible (transition boundary).
+ */
+function deriveLoadingStage(signals) {
+    if (signals.error) {
+        return "error";
+    }
+    if (!signals.preloadDone) {
+        return signals.launcherDataFinished ? "finalizing" : "init";
+    }
+    if (signals.loadingScreenVisible) {
+        if (signals.regionTerrainVisible) {
+            return "region-terrain";
+        }
+        return signals.isLoadingFinalized === true ? "finalizing" : "waiting";
+    }
+    return "complete";
+}
+/** Position the `loading.status` slot between the city-loading quip and tips panels. */
+function positionLoadingStatus(doc) {
+    var slot = doc.getElementById("simoder-slot-loading-loading_status");
+    if (!slot) {
+        return;
+    }
+    var band = (0, phase_observer_1.getCityLoadingStatusBand)(window.innerHeight || doc.documentElement.clientHeight);
+    if (band) {
+        slot.setAttribute("data-simoder-city-loading", "");
+        slot.style.top = Math.round((band.top + band.bottom) / 2) + "px";
+        var rect = slot.getBoundingClientRect();
+        slot.style.visibility = band.bottom - band.top < rect.bottom - rect.top ? "hidden" : "";
+    }
+    else {
+        slot.removeAttribute("data-simoder-city-loading");
+        slot.style.top = "";
+        slot.style.visibility = "";
+    }
+}
+/** Render Base-owned loading status (localized stage + native progress bar) in `container`. */
+function renderLoadingStatus(host, doc, obs, owner, ensureContainer) {
+    if (!owner || !obs.loading) {
+        return;
+    }
+    var progress = typeof obs.loading.progress === "number" ? obs.loading.progress : null;
+    var container = ensureContainer();
+    if (container.parentNode !== owner) {
+        owner.appendChild(container);
+    }
+    var textEl = doc.createElement("div");
+    textEl.className = "simoder-loading-status-text";
+    textEl.textContent = resolveLoadingStatusLabel(obs.locale, obs.loading.stage);
+    container.appendChild(textEl);
+    var barEl = (0, scrui_forms_1.renderNativeProgressNode)(host, doc, {
+        source: "Layouts/Region/ProgressBar_horizontal.js",
+        min: 0,
+        max: 100,
+        value: progress !== null ? Math.round(progress * 100) : 0,
+        indeterminate: progress === null,
+        width: 260,
+    });
+    container.appendChild(barEl);
+    // Percentage is shown only with a reliable measurement; otherwise the bar stays indeterminate.
+    if (progress !== null) {
+        var pctEl = doc.createElement("div");
+        pctEl.className = "simoder-loading-status-percent";
+        pctEl.textContent = Math.round(progress * 100) + "%";
+        container.appendChild(pctEl);
+    }
+    positionLoadingStatus(doc);
+}
+/** Report changes in the selected loading surface without collecting its text or game data. */
+function traceLoadingSurface(host, doc, owner, loading) {
+    if (!loading) {
+        host.lastLoadingTrace = "";
+        return;
+    }
+    var slot = doc.getElementById("simoder-slot-loading-loading_status");
+    var native = slot && slot.querySelector("[data-simoder-source]");
+    var attached = !!(slot && owner && slot.parentNode === owner);
+    var inDocument = !!(slot && doc.documentElement && typeof doc.documentElement.contains === "function"
+        && doc.documentElement.contains(slot));
+    var rect = native && native.getBoundingClientRect();
+    var visibleArea = !!(rect && rect.right > rect.left && rect.bottom > rect.top);
+    var placement = "";
+    if ((slot === null || slot === void 0 ? void 0 : slot.getAttribute("data-simoder-city-loading")) === "") {
+        var band = (0, phase_observer_1.getCityLoadingStatusBand)(window.innerHeight || doc.documentElement.clientHeight);
+        var slotRect = slot.getBoundingClientRect();
+        var inBand = band && slotRect.top >= band.top - 1 && slotRect.bottom <= band.bottom + 1;
+        placement = " cityBand=" + !!inBand + " shown=" + (slot.style.visibility !== "hidden");
+    }
+    var trace = "stage=" + loading.stage + " owner=" + !!owner + " attached=" + attached
+        + " document=" + inDocument + " layout=" + !!(host.gameLayouts && host.gameLayouts["Layouts/Region/ProgressBar_horizontal.js"])
+        + " native=" + !!native + " area=" + visibleArea + placement;
+    if (trace !== host.lastLoadingTrace) {
+        host.lastLoadingTrace = trace;
+        (0, bridge_telemetry_1.pushConsoleLog)(host, "debug", "Simoder::LoadingSurface", trace);
+    }
+}
+  },
   "./patch-events": function(exports, module, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.eventsForGeneration = eventsForGeneration;
-/** @summary Keep the mounting generation on delayed callbacks, including callbacks after reconciliation. */
+var region_context_1 = require("./anchors/region-context");
+var limits_1 = require("./limits");
+/**
+ * @summary Resolve one event value: `open_region_mods` always carries region identity, while every
+ * other action keeps the exact value its emitter supplied.
+ */
+function resolveEventValue(host, action, value) {
+    var explicit = value === undefined || value === null ? null : String(value);
+    if (action !== region_context_1.OPEN_REGION_MODS_ACTION) {
+        return explicit;
+    }
+    if (explicit !== null && (0, region_context_1.isRegionContextPayload)(explicit)) {
+        return explicit;
+    }
+    return (0, region_context_1.regionActionEventValue)(host, action);
+}
+/**
+ * @summary Keep the mounting generation on delayed callbacks, including callbacks after
+ * reconciliation. This is the single event writer, so it also owns region-context payload
+ * selection for every emitter that can raise a `mods-ui` action.
+ */
 function eventsForGeneration(ownerGeneration) {
     return function (host, patchId, action, targetId, value) {
-        if (!action || host.events.length >= 64) {
+        if (!action) {
             return;
         }
+        host.events = host.events || [];
+        var limits = (0, limits_1.ensureUiLimits)(host).events;
+        if (host.events.length >= limits.queue) {
+            (0, limits_1.recordLimitDrop)(host, "eventQueueDropped");
+            return;
+        }
+        var actionName = String(action);
         host.events.push({
             patchId: String(patchId),
             ownerGeneration: ownerGeneration,
-            action: String(action),
+            action: actionName,
             targetId: targetId ? String(targetId) : null,
-            value: value === undefined || value === null ? null : String(value),
+            value: resolveEventValue(host, actionName, value),
         });
         if (typeof window !== "undefined" && typeof window.__simoderNotifyEvent === "function") {
             window.__simoderNotifyEvent();
@@ -5156,13 +7508,168 @@ function eventsForGeneration(ownerGeneration) {
   "./phase-observer": function(exports, module, require) {
 "use strict";
 /**
- * Observes active SimCity EAWebKit phase, visible view identifiers, and game locale (`mLocaleCode`).
+ * Observes active SimCity EAWebKit phase, visible view identifiers, game locale (`mLocaleCode`),
+ * and — while a loading surface is present — a coarse, truthful loading stage plus any measured
+ * progress (0..1) when a reliable measurement exists.
  */
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.observeCityReadiness = observeCityReadiness;
+exports.getLoadingStatusOwner = getLoadingStatusOwner;
+exports.getCityLoadingStatusBand = getCityLoadingStatusBand;
 exports.observeCurrentViews = observeCurrentViews;
 var scrui_adapter_1 = require("./scrui-adapter");
-var vanilla_clone_1 = require("./anchors/vanilla-clone");
-function detectPhase(host) {
+var scrui_utils_1 = require("./scrui-utils");
+var loading_status_1 = require("./loading-status");
+var launcher_loading_work_1 = require("./launcher-loading-work");
+/** Loading screen root control (clean-room observed control ID, not copied game source). */
+var LOADING_PANEL_CONTROL_ID = 247149506;
+/** Region-creation indicator toggled by the game's terrain export start and end handlers. */
+var REGION_CREATION_CONTROL_ID = 254076741;
+/** Startup curtain root, distinct from the city loading panel. */
+var STARTUP_CURTAIN_CONTROL_ID = 247691120;
+/** Vanilla loading quip and tip title bound the available space for the status. */
+var LOADING_QUIP_CONTROL_ID = 247143573;
+var LOADING_TIP_TITLE_CONTROL_ID = 248034197;
+/** Normalize a game numeric ID without accepting empty or malformed values. */
+function gameId(value) {
+    if (typeof value === "string" && /^[0-9]{1,10}$/.test(value)) {
+        value = Number(value);
+    }
+    return typeof value === "number" && isFinite(value) && Math.floor(value) === value
+        && value >= 0 && value <= 4294967295 ? value : null;
+}
+/** Read the same finalized city identity used by the native session checks. */
+function observeCityReadiness(host, obs) {
+    // Only the game document (region map / city HUD) can confirm a finalized city. During the
+    // Play transition the engine also selects the separate loading/options panel document
+    // (`WebKitPanel.html`), whose `simcity` has no `gMyGamesUIHandler` but still exposes the
+    // previously finalized `ActiveCityUID`/`isLoadingFinalized` plus the map-selected box. Trusting
+    // it there reports a spurious `ready` for the city being entered before its load starts,
+    // which adopts the wrong environment and fails the load with `env-mismatch`.
+    var sim = window.simcity;
+    if (!sim || !sim.gMyGamesUIHandler) {
+        return null;
+    }
+    if ((obs.phase === "main.menu" && obs.activeCityId === 0)
+        || (obs.loadingFinalized === false && obs.loading && obs.loading.visible)) {
+        return { state: "not-ready" };
+    }
+    if (obs.loadingFinalized !== true || !obs.activeCityId
+        || (obs.phase !== "ingame.hud" && obs.phase !== "ingame.options")) {
+        return null;
+    }
+    var client = window.Client;
+    var cityUid = gameId(probeGameData(host, client, "ActiveCityUID"));
+    var regionId = gameId(probeGameData(host, client, "RegionID"));
+    if (!cityUid || !regionId) {
+        return null;
+    }
+    return { state: "ready", cityId: obs.activeCityId, cityUid: cityUid, regionId: regionId };
+}
+function normalizeGameData(raw) {
+    var value = raw;
+    if (typeof value === "string") {
+        try {
+            value = JSON.parse(value);
+        }
+        catch (_err) {
+            /* keep the raw string when it is not JSON */
+        }
+    }
+    if (value && value.json !== undefined) {
+        value = value.json;
+    }
+    return value;
+}
+/** Synchronous, transient `RequestGameData` read that suppresses the telemetry hook. */
+function probeGameData(host, client, key) {
+    if (!client || typeof client.RequestGameData !== "function") {
+        return null;
+    }
+    host.simoderProbing = true;
+    try {
+        return normalizeGameData(client.RequestGameData(key));
+    }
+    catch (_err) {
+        return null;
+    }
+    finally {
+        host.simoderProbing = false;
+    }
+}
+/**
+ * Whether the city/region loading screen is actually present (observed).
+ * Primary: `cLoadingScreenUIHandler.mRunning` flips true in `Show()` / false in `Hide()`.
+ * Fallback: the loading panel root control's absolute visibility.
+ */
+function probeLoadingScreenVisible(sim, mgr) {
+    var handler = sim && sim.gLoadingScreenUIHandler;
+    if (handler && typeof handler.mRunning === "boolean") {
+        return handler.mRunning === true;
+    }
+    if (mgr && typeof mgr.FindControlByID === "function") {
+        var panel = mgr.FindControlByID(LOADING_PANEL_CONTROL_ID);
+        if (panel) {
+            return (0, scrui_utils_1.isCtrlVisible)(panel);
+        }
+    }
+    return false;
+}
+/** Locate the current game's loading owner through SCRUI. */
+function getLoadingStatusOwner() {
+    var w = window;
+    var sim = w.simcity;
+    var mgr = (0, scrui_adapter_1.getUiManager)();
+    var loading = sim && sim.gLoadingScreenUIHandler;
+    var curtain = sim && sim.gCurtainUIHandler;
+    var panelId = probeLoadingScreenVisible(sim, mgr) ? LOADING_PANEL_CONTROL_ID : STARTUP_CURTAIN_CONTROL_ID;
+    var handler = panelId === LOADING_PANEL_CONTROL_ID ? loading : curtain;
+    var panel = mgr && typeof mgr.FindControlByID === "function" ? mgr.FindControlByID(panelId) : null;
+    var root = (panel && panel.mRootElement) || (handler && handler.mPanel && handler.mPanel.mRootElement);
+    return root && typeof root.appendChild === "function" ? root : null;
+}
+/** Reserve space between the animated quip and the native tip panel. */
+function getCityLoadingStatusBand(viewportHeight) {
+    var sim = window.simcity;
+    if (!probeLoadingScreenVisible(sim, (0, scrui_adapter_1.getUiManager)())) {
+        return null;
+    }
+    var handler = sim === null || sim === void 0 ? void 0 : sim.gLoadingScreenUIHandler;
+    var bounds = function (id) {
+        var _a, _b;
+        var node = typeof (handler === null || handler === void 0 ? void 0 : handler.FindControlByID) === "function" ? (_a = handler.FindControlByID(id)) === null || _a === void 0 ? void 0 : _a.mRootElement : null;
+        var rect = (_b = node === null || node === void 0 ? void 0 : node.getBoundingClientRect) === null || _b === void 0 ? void 0 : _b.call(node);
+        return rect && rect.top >= 0 && rect.bottom > rect.top && rect.bottom <= viewportHeight ? rect : null;
+    };
+    var quip = bounds(LOADING_QUIP_CONTROL_ID);
+    var tips = bounds(LOADING_TIP_TITLE_CONTROL_ID);
+    return {
+        top: quip ? quip.bottom + 12 : viewportHeight * 0.57,
+        bottom: tips ? tips.top - 18 : viewportHeight * 0.79,
+    };
+}
+function collectLoadingSignals(host, sim, client, mgr) {
+    var preloadDone = !!(sim && sim.cLauncher3D && sim.cLauncher3D.mPreloadDone === true);
+    var loadingScreenVisible = probeLoadingScreenVisible(sim, mgr);
+    var handler = sim && sim.gLoadingScreenUIHandler;
+    var regionCreation = loadingScreenVisible && typeof (handler === null || handler === void 0 ? void 0 : handler.FindControlByID) === "function"
+        ? handler.FindControlByID(REGION_CREATION_CONTROL_ID) : null;
+    var isLoadingFinalized = null;
+    if (client && typeof client.RequestGameData === "function") {
+        var finalized = probeGameData(host, client, "isLoadingFinalized");
+        isLoadingFinalized = typeof finalized === "boolean" ? finalized : null;
+    }
+    return {
+        preloadDone: preloadDone,
+        launcherDataFinished: !!(sim && sim.cLauncher3D && sim.cLauncher3D.mIsPreloadFinished === true),
+        loadingScreenVisible: loadingScreenVisible,
+        regionTerrainVisible: typeof (regionCreation === null || regionCreation === void 0 ? void 0 : regionCreation.GetAbsoluteVisibility) === "function"
+            && regionCreation.GetAbsoluteVisibility() === true,
+        isLoadingFinalized: isLoadingFinalized,
+        error: !preloadDone && !!(sim && sim.cLauncher3D && sim.cLauncher3D.mIsPreloadFinished === false),
+    };
+}
+function detectPhase(signals, cityId) {
     var w = window;
     if (typeof w.__simoderMockPhase === "string" && w.__simoderMockPhase.length > 0) {
         return w.__simoderMockPhase;
@@ -5177,44 +7684,31 @@ function detectPhase(host) {
         return "intro";
     }
     if (client && typeof client.RequestGameData === "function") {
-        host.simoderProbing = true;
-        try {
-            var fin = client.RequestGameData("isLoadingFinalized");
-            if (typeof fin === "string") {
-                fin = JSON.parse(fin);
-            }
-            if (fin && fin.json !== undefined) {
-                fin = fin.json;
-            }
-            if (fin === true) {
-                var boxId = client.RequestGameData("activeBoxId");
-                if (typeof boxId === "string") {
-                    boxId = JSON.parse(boxId);
+        // Launch-time preload curtain (observed): `cLauncher3D` exists and preload has not finished.
+        if (sim && sim.cLauncher3D && signals.preloadDone !== true) {
+            return "loading";
+        }
+        // City/region loading screen (observed). Fixes the conflation where a city load
+        // previously fell through to `main.menu` because `isLoadingFinalized` was still false.
+        if (signals.loadingScreenVisible) {
+            return "loading";
+        }
+        if (signals.isLoadingFinalized === true) {
+            if (cityId) {
+                if (typeof (sim === null || sim === void 0 ? void 0 : sim.IsOptionMenuVisible) === "function") {
+                    return sim.IsOptionMenuVisible() ? "ingame.options" : "ingame.hud";
                 }
-                if (boxId && boxId.json !== undefined) {
-                    boxId = boxId.json;
-                }
-                if (boxId !== undefined && boxId !== null && String(boxId) !== "0") {
-                    if (typeof (sim === null || sim === void 0 ? void 0 : sim.IsOptionMenuVisible) === "function") {
-                        return sim.IsOptionMenuVisible() ? "ingame.options" : "ingame.hud";
+                if (mgr && typeof mgr.FindControlByID === "function") {
+                    var escBtn = mgr.FindControlByID(212665064);
+                    if (escBtn) {
+                        return (0, scrui_utils_1.isCtrlVisible)(escBtn) ? "ingame.options" : "ingame.hud";
                     }
-                    if (mgr && typeof mgr.FindControlByID === "function") {
-                        var escBtn = mgr.FindControlByID(212665064);
-                        if (escBtn) {
-                            return (0, vanilla_clone_1.isCtrlVisible)(escBtn) ? "ingame.options" : "ingame.hud";
-                        }
-                    }
-                    return "ingame.options";
                 }
-                return "main.menu";
+                return "ingame.options";
             }
+            return "main.menu";
         }
-        catch (_err) {
-            /* ignore transient query error before preload finishes */
-        }
-        finally {
-            host.simoderProbing = false;
-        }
+        // Finalization unknown/not-yet-complete with no loading surface: fall through below.
     }
     if (sim && sim.cLauncher3D) {
         return sim.cLauncher3D.mPreloadDone === true ? "main.menu" : "loading";
@@ -5222,12 +7716,21 @@ function detectPhase(host) {
     return "cold";
 }
 function observeCurrentViews(host) {
+    var w = window;
     var mgr = (0, scrui_adapter_1.getUiManager)();
     var locale = "en-us";
     if (mgr && mgr.mLocaleManager && typeof mgr.mLocaleManager.mLocaleCode === "string" && mgr.mLocaleManager.mLocaleCode.length > 0) {
         locale = String(mgr.mLocaleManager.mLocaleCode);
     }
-    var phase = detectPhase(host);
+    var sim = w.simcity || null;
+    var client = w.Client || null;
+    var signals = collectLoadingSignals(host, sim, client, mgr);
+    var cityId = signals.isLoadingFinalized === true
+        ? gameId(probeGameData(host, client, "activeBoxId")) : null;
+    var phase = detectPhase(signals, cityId);
+    if (phase === "main.menu" && signals.isLoadingFinalized === false) {
+        cityId = gameId(probeGameData(host, client, "activeBoxId"));
+    }
     var activeViews = [];
     if (phase === "launcher.menu" || phase === "main.menu") {
         activeViews.push(phase);
@@ -5239,7 +7742,23 @@ function observeCurrentViews(host) {
     else if (phase === "ingame.hud") {
         activeViews.push("ingame.hud");
     }
-    return { phase: phase, activeViews: activeViews, locale: locale };
+    var loading = null;
+    if (phase === "loading") {
+        var work = !signals.preloadDone && !signals.error
+            ? (0, launcher_loading_work_1.observeLauncherLoadingWork)(sim && sim.cLauncher3D) : null;
+        loading = {
+            visible: signals.loadingScreenVisible || !signals.preloadDone,
+            stage: work ? work.stage : (0, loading_status_1.deriveLoadingStage)(signals),
+            progress: work ? work.completed / work.total : null,
+        };
+        if (work) {
+            loading.work = work;
+        }
+    }
+    return {
+        phase: phase, activeViews: activeViews, locale: locale, loading: loading,
+        loadingFinalized: signals.isLoadingFinalized, activeCityId: cityId,
+    };
 }
   },
   "./reconciler/drawable": function(exports, module, require) {
@@ -5252,8 +7771,50 @@ function observeCurrentViews(host) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.NINE_SLICE_PINS = void 0;
 exports.attachGameDrawable = attachGameDrawable;
-var vanilla_clone_1 = require("../anchors/vanilla-clone");
 var scrui_adapter_1 = require("../scrui-adapter");
+function applyHoverScale(el, s) {
+    if (!el || !el.style) {
+        return;
+    }
+    var tf = Math.abs(s - 1) < 0.002 ? "" : "scale(" + s.toFixed(3) + ")";
+    el.style.webkitTransform = tf;
+    el.style.WebkitTransform = tf;
+    el.style.transform = tf;
+    el.style.zIndex = s > 1.002 ? "5" : (el.__simoderBaseZIndex || "auto");
+    el.__simoderCurScale = s;
+}
+function animateCloneScale(el, targetScale, durationMs) {
+    if (!el) {
+        return;
+    }
+    if (el.__simoderScaleTimer && typeof clearInterval === "function") {
+        clearInterval(el.__simoderScaleTimer);
+        el.__simoderScaleTimer = null;
+    }
+    var startScale = typeof el.__simoderCurScale === "number" ? el.__simoderCurScale : 1;
+    if (Math.abs(targetScale - startScale) < 0.001 || typeof setInterval !== "function" || durationMs <= 16) {
+        applyHoverScale(el, targetScale);
+        return;
+    }
+    var startTime = Date.now();
+    el.__simoderScaleTimer = setInterval(function () {
+        if (!el.parentNode) {
+            if (el.__simoderScaleTimer && typeof clearInterval === "function") {
+                clearInterval(el.__simoderScaleTimer);
+                el.__simoderScaleTimer = null;
+            }
+            return;
+        }
+        var elapsed = Date.now() - startTime;
+        var t = Math.min(1, Math.max(0, elapsed / durationMs));
+        var eased = 1 - (1 - t) * (1 - t);
+        applyHoverScale(el, startScale + (targetScale - startScale) * eased);
+        if (t >= 1 && el.__simoderScaleTimer && typeof clearInterval === "function") {
+            clearInterval(el.__simoderScaleTimer);
+            el.__simoderScaleTimer = null;
+        }
+    }, 16);
+}
 exports.NINE_SLICE_PINS = [
     "pinTopLeft",
     "pinTop",
@@ -5458,13 +8019,13 @@ function attachGameDrawable(doc, el, spec) {
         }
         if (spec.hoverScale && spec.hoverScale !== 1 && !isDisabled) {
             if (effectiveIdx === 1) {
-                (0, vanilla_clone_1.animateCloneScale)(el, spec.hoverScale, 110);
+                animateCloneScale(el, spec.hoverScale, 110);
             }
             else if (effectiveIdx === 2) {
-                (0, vanilla_clone_1.animateCloneScale)(el, 0.985, 60);
+                animateCloneScale(el, 0.985, 60);
             }
             else if (effectiveIdx === 0) {
-                (0, vanilla_clone_1.animateCloneScale)(el, 1, 110);
+                animateCloneScale(el, 1, 110);
             }
         }
     };
@@ -5892,6 +8453,373 @@ function nativeTabWidths(minimums, availableWidth) {
     }
     var extra = minimums.length ? Math.max(0, Math.floor((availableWidth - total - minimums.length) / minimums.length)) : 0;
     return minimums.map(function (width) { return width + extra; });
+}
+  },
+  "./reconciler/scrui-fallback": function(exports, module, require) {
+"use strict";
+/**
+ * Live fallback & HotReload alignment helpers for `scrui-patcher.ts`.
+ *
+ * Handles:
+ * - Idempotent main-menu hub button alignment & upper translucent panel sizing (`HUB_ANIMATION_IDS`)
+ * - Mounting patches whose target panel was already open when HotReload/reconcile fired
+ * - Restoring live geometry adjustments across phase transitions
+ */
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.alignHubControlsToVisibleSiblings = alignHubControlsToVisibleSiblings;
+exports.findAnimationRestProp = findAnimationRestProp;
+exports.restoreLivePatches = restoreLivePatches;
+exports.mountMissingLiveAliasOrTarget = mountMissingLiveAliasOrTarget;
+var scrui_target_1 = require("../anchors/scrui-target");
+var scrui_utils_1 = require("../scrui-utils");
+var BTN_RESUME = 225389358;
+var BTN_EXIT_TO_MAIN_MENU = 158422761;
+var BTN_QUIT_SIMCITY = 246114684;
+function alignHubControlsToVisibleSiblings(host) {
+    var scrui = (0, scrui_utils_1.getScrui)();
+    var mgr = scrui && scrui.gUIManager;
+    if (!host || !mgr || typeof mgr.FindControlByID !== "function") {
+        return;
+    }
+    var container = mgr.FindControlByID(241896001);
+    if (!container || !Array.isArray(container.mChildren)) {
+        return;
+    }
+    var injected = Array.isArray(host.__simoderHubControls)
+        ? host.__simoderHubControls.filter(function (c) { return c && !c.mPrivate_IsDestroyed && c.mParentControl === container; })
+        : [];
+    if (injected.length === 0) {
+        return;
+    }
+    var visNative = [];
+    for (var i = 0; i < container.mChildren.length; i += 1) {
+        var c = container.mChildren[i];
+        var cls = c && c.mRootElement ? String(c.mRootElement.className || "") : "";
+        if (c &&
+            !(0, scrui_utils_1.isSimoderCtrl)(c) &&
+            injected.indexOf(c) === -1 &&
+            (0, scrui_utils_1.isCtrlVisible)(c) &&
+            (cls.indexOf("cButton") !== -1 ||
+                Number(c.mControlID) === 237051575 ||
+                Number(c.mControlID) === 237051648 ||
+                Number(c.mControlID) === 237051652)) {
+            visNative.push(c);
+        }
+    }
+    if (visNative.length === 0) {
+        return;
+    }
+    visNative.sort(function (a, b) { return Number(a.mTop || 0) - Number(b.mTop || 0); });
+    var pitch = visNative.length >= 2 ? Number(visNative[1].mTop || 0) - Number(visNative[0].mTop || 0) : 62;
+    var step = pitch >= 40 && pitch <= 110 ? pitch : 62;
+    var last = visNative[visNative.length - 1];
+    var opacity = typeof last.mOpacity === "number" ? last.mOpacity : 1;
+    for (var i = 0; i < injected.length; i += 1) {
+        var ctrl = injected[i];
+        var targetTop = Math.round((Number(last.mTop || 0) + step * (i + 1)) * 10) / 10;
+        if (typeof ctrl.SetPosition === "function") {
+            ctrl.SetPosition(Number(last.mLeft || 0), targetTop, Number(ctrl.mWidth || last.mWidth || 300), Number(ctrl.mHeight || last.mHeight || 74));
+        }
+        if (typeof ctrl.SetOpacity === "function") {
+            ctrl.SetOpacity(opacity);
+        }
+    }
+    var extraHeight = step * injected.length;
+    if (typeof container.__simoderHubBaseH !== "number") {
+        container.__simoderHubBaseH = Number(container.mHeight || 201);
+    }
+    (0, scrui_utils_1.setCtrlHeight)(container, Math.round(container.__simoderHubBaseH + extraHeight));
+    // Only expand the upper translucent rounded background panels (top < 150), never lower panels (top >= 150).
+    // Stop descending once a panel matches so stretch-pinned children (e.g. Rollover_Recessed inside TransparentWindowWithStroke) are not expanded twice.
+    for (var i = 0; i < container.mChildren.length; i += 1) {
+        var childWin = container.mChildren[i];
+        if (!childWin || (0, scrui_utils_1.isSimoderCtrl)(childWin) || visNative.indexOf(childWin) !== -1 || Number(childWin.mTop || 0) >= 150) {
+            continue;
+        }
+        var stack = [childWin];
+        while (stack.length > 0) {
+            var p = stack.shift();
+            if (!p) {
+                continue;
+            }
+            var style = (0, scrui_utils_1.getCtrlStyleNames)(p);
+            var cls = p.mRootElement ? String(p.mRootElement.className || "") : "";
+            if ((style.indexOf("TransparentWindowWithStroke") !== -1 ||
+                style.indexOf("Rollover_Recessed") !== -1 ||
+                cls.indexOf("TransparentWindowWithStroke") !== -1 ||
+                cls.indexOf("Rollover_Recessed") !== -1) &&
+                typeof p.SetHeight === "function") {
+                if (typeof p.__simoderHubBaseH !== "number") {
+                    p.__simoderHubBaseH = Number(p.mHeight || 0);
+                }
+                (0, scrui_utils_1.setCtrlHeight)(p, Math.round(p.__simoderHubBaseH + extraHeight));
+                continue;
+            }
+            var ch = Array.isArray(p.mChildren) ? p.mChildren : [];
+            for (var k = 0; k < ch.length; k += 1) {
+                stack.push(ch[k]);
+            }
+        }
+    }
+}
+function findAnimationRestProp(targetCtrl, rootCtrl, propNames) {
+    var s = (0, scrui_utils_1.getScrui)();
+    var mgr = s && s.gAnimationManager;
+    var anims = mgr && Array.isArray(mgr.mAnimations) ? mgr.mAnimations.slice() : [];
+    var q = rootCtrl ? [rootCtrl] : [];
+    while (q.length > 0) {
+        var cur = q.shift();
+        if (!cur) {
+            continue;
+        }
+        if (Array.isArray(cur.mTriggeredAnimations)) {
+            for (var i = 0; i < cur.mTriggeredAnimations.length; i += 1) {
+                anims.push(cur.mTriggeredAnimations[i]);
+            }
+        }
+        if (Array.isArray(cur.mChildren)) {
+            for (var i = 0; i < cur.mChildren.length; i += 1) {
+                q.push(cur.mChildren[i]);
+            }
+        }
+    }
+    var best = null;
+    for (var i = 0; i < anims.length; i += 1) {
+        var tls = anims[i] && Array.isArray(anims[i].mControlTimelines) ? anims[i].mControlTimelines : [];
+        for (var t = 0; t < tls.length; t += 1) {
+            if (!tls[t] || tls[t].mAnimatedControl !== targetCtrl) {
+                continue;
+            }
+            var pts = Array.isArray(tls[t].mPropertyTimelines) ? tls[t].mPropertyTimelines : [];
+            for (var p = 0; p < pts.length; p += 1) {
+                if (pts[p] && propNames.indexOf(String(pts[p].mPropertyID || "")) !== -1) {
+                    var kfs = Array.isArray(pts[p].mKeyFrames) ? pts[p].mKeyFrames : [];
+                    if (kfs.length > 0 && isFinite(Number(kfs[kfs.length - 1].mValue))) {
+                        best = Number(kfs[kfs.length - 1].mValue);
+                    }
+                }
+            }
+        }
+    }
+    return best;
+}
+function restoreLivePatches(host, currentPhase) {
+    var adjusted = host && Array.isArray(host.__simoderLiveAdjusted) ? host.__simoderLiveAdjusted : [];
+    for (var i = 0; i < adjusted.length; i += 1) {
+        var ctrl = adjusted[i];
+        if (!ctrl || ctrl.mPrivate_IsDestroyed) {
+            continue;
+        }
+        if (typeof ctrl.__simoderLiveBaseTop === "number" && typeof ctrl.__simoderLiveLastTop === "number" && Math.abs(Number(ctrl.mTop || 0) - ctrl.__simoderLiveLastTop) <= 1) {
+            (0, scrui_utils_1.setCtrlTop)(ctrl, ctrl.__simoderLiveBaseTop);
+        }
+        if (typeof ctrl.__simoderLiveBaseH === "number" && typeof ctrl.__simoderLiveLastH === "number" && Math.abs(Number(ctrl.mHeight || 0) - ctrl.__simoderLiveLastH) <= 1) {
+            (0, scrui_utils_1.setCtrlHeight)(ctrl, ctrl.__simoderLiveBaseH);
+        }
+        delete ctrl.__simoderLiveBaseTop;
+        delete ctrl.__simoderLiveLastTop;
+        delete ctrl.__simoderLiveBaseH;
+        delete ctrl.__simoderLiveLastH;
+    }
+    if (host) {
+        host.__simoderLiveAdjusted = [];
+        if (currentPhase === undefined) {
+            host.__simoderHubControls = [];
+        }
+    }
+}
+function mountMissingLiveAliasOrTarget(host, doc, patches, finalizeControl, currentPhase, activeViews) {
+    var s = (0, scrui_utils_1.getScrui)();
+    var mgr = s && s.gUIManager;
+    if (!mgr || !s.cControlBase || typeof s.cControlBase.Deserialize !== "function") {
+        return;
+    }
+    var origDeserialize = s.cControlBase.Deserialize.__simoderOriginal || s.cControlBase.Deserialize;
+    var findById = mgr.FindControlByID || mgr.FindControl;
+    if (typeof findById !== "function") {
+        return;
+    }
+    var groups = Object.create(null);
+    var keys = [];
+    for (var i = 0; i < patches.length; i += 1) {
+        var p = patches[i];
+        if (!p || !p.node || p.node.visible === false || !(0, scrui_target_1.isInsertOp)(p.op || "append")) {
+            continue;
+        }
+        if (p.view && p.view !== "*" && p.view !== currentPhase && (!activeViews || activeViews.indexOf(p.view) === -1)) {
+            continue;
+        }
+        var alias = (0, scrui_target_1.resolveSlotAlias)(p);
+        var parsed = (0, scrui_target_1.parseTarget)(p.target);
+        var anchor = null;
+        var parent_1 = null;
+        var isHub = false;
+        if (alias && alias.containerControlId) {
+            var col = findById.call(mgr, alias.containerControlId);
+            if (col && (0, scrui_utils_1.isCtrlVisible)(col) && Array.isArray(col.mChildren)) {
+                var btns = col.mChildren.filter(function (c) { return c && !(0, scrui_utils_1.isSimoderCtrl)(c) && (0, scrui_utils_1.isCtrlVisible)(c) && String((c.mRootElement && c.mRootElement.className) || "").indexOf("cButton") !== -1; });
+                btns.sort(function (a, b) { return Number(a.mTop || 0) - Number(b.mTop || 0); });
+                if (btns.length > 0) {
+                    parent_1 = col;
+                    anchor = btns[btns.length - 1];
+                    isHub = true;
+                }
+            }
+        }
+        else {
+            var tid = parsed && parsed.controlId !== null ? parsed.controlId : alias && alias.targetControlId ? alias.targetControlId : null;
+            if (tid !== null) {
+                var found = findById.call(mgr, tid);
+                if (found && (0, scrui_utils_1.isCtrlVisible)(found) && found.mParentControl) {
+                    anchor = found;
+                    parent_1 = found.mParentControl;
+                }
+            }
+        }
+        if (!anchor || !parent_1) {
+            continue;
+        }
+        var key = (isHub ? "hub:" : "live:") + String(anchor.mControlID || i);
+        if (!groups[key]) {
+            groups[key] = { anchor: anchor, parent: parent_1, alias: alias, isHub: isHub, items: [] };
+            keys.push(key);
+        }
+        groups[key].items.push(p);
+    }
+    var mountedNow = Object.create(null);
+    host.nativeLayoutControls = host.nativeLayoutControls || [];
+    host.__simoderLiveAdjusted = host.__simoderLiveAdjusted || [];
+    for (var k = 0; k < keys.length; k += 1) {
+        var g = groups[keys[k]];
+        var ordered = (0, scrui_target_1.orderPatches)(g.items, g.alias ? g.alias.defaultOp : "append");
+        var visSiblings = (Array.isArray(g.parent.mChildren) ? g.parent.mChildren : []).filter(function (c) { return c && (0, scrui_utils_1.isCtrlVisible)(c) && !(0, scrui_utils_1.isSimoderCtrl)(c); });
+        var visBoxes = [];
+        for (var i = 0; i < visSiblings.length; i += 1) {
+            var c = visSiblings[i];
+            var cTop = typeof c.__simoderOrigTop === "number" ? c.__simoderOrigTop : Number(c.mTop || 0);
+            visBoxes.push({ top: cTop, height: Number(c.mHeight || 30) });
+        }
+        var gap = (0, scrui_target_1.detectRowGap)(visBoxes, g.alias ? g.alias.rowGap : 6);
+        var anchorH = Number(g.anchor.mHeight || 30);
+        var anchorW = Number(g.anchor.mWidth || 168);
+        var anchorTop = (0, scrui_utils_1.readTrackedBaseTop)(g.anchor, null);
+        var cursor = anchorTop + anchorH + gap;
+        var totalShift = 0;
+        for (var i = 0; i < ordered.length; i += 1) {
+            var p = ordered[i];
+            var explicitSource = p.node && typeof p.node.source === "string" && p.node.source.length > 0 ? p.node.source : "";
+            var raw = (explicitSource ? (0, scrui_target_1.resolveTemplateDefinition)(host, explicitSource) : null)
+                || (g.alias ? (0, scrui_target_1.resolveTemplateDefinition)(host, g.alias.defaultLayoutRef) : null)
+                || (p.node && p.node.value ? (0, scrui_target_1.resolveTemplateDefinition)(host, String(p.node.value)) : null);
+            if (!raw) {
+                continue;
+            }
+            (0, scrui_target_1.sanitizeTemplateDefinition)(raw);
+            var w = typeof p.node.width === "number" && p.node.width > 0 ? p.node.width : Number(raw.width || anchorW);
+            var h = typeof p.node.height === "number" && p.node.height > 0 ? p.node.height : Number(raw.height || anchorH);
+            (0, scrui_target_1.applyTemplateOverrides)(raw, p, w, h, 9000 + i);
+            raw.left = Number(g.anchor.mLeft || 0);
+            raw.top = Math.round(cursor * 10) / 10;
+            host.__simoderSuppressTreePatch = true;
+            var ctrl = null;
+            try {
+                ctrl = origDeserialize.call(s.cControlBase, raw, g.parent);
+            }
+            finally {
+                host.__simoderSuppressTreePatch = false;
+            }
+            if (ctrl) {
+                if (typeof ctrl.SetPosition === "function") {
+                    ctrl.SetPosition(raw.left, raw.top, w, h);
+                }
+                if (ctrl.mRootElement && ctrl.mRootElement.setAttribute) {
+                    ctrl.mRootElement.setAttribute("data-simoder-patch", p.patchId);
+                    ctrl.mRootElement.setAttribute("data-simoder-generation", String(p.ownerGeneration));
+                }
+                finalizeControl(host, doc, ctrl, p);
+                host.nativeLayoutControls.push(ctrl);
+                mountedNow[p.patchId] = true;
+                if (g.isHub) {
+                    host.__simoderHubControls = host.__simoderHubControls || [];
+                    host.__simoderHubControls.push(ctrl);
+                }
+            }
+            cursor += h + gap;
+            totalShift += h + gap;
+        }
+        if (g.isHub) {
+            alignHubControlsToVisibleSiblings(host);
+        }
+        else if (totalShift > 0) {
+            var pKids = Array.isArray(g.parent.mChildren) ? g.parent.mChildren : [];
+            for (var i = 0; i < pKids.length; i += 1) {
+                var ch = pKids[i];
+                if (ch && ch !== g.anchor && !(0, scrui_utils_1.isSimoderCtrl)(ch) && (0, scrui_utils_1.readTrackedBaseTop)(ch, null) > anchorTop + 1) {
+                    var bt = (0, scrui_utils_1.readTrackedBaseTop)(ch, null);
+                    ch.__simoderLiveBaseTop = bt;
+                    (0, scrui_utils_1.setCtrlTop)(ch, Math.round((bt + totalShift) * 10) / 10);
+                    ch.__simoderLiveLastTop = Number(ch.mTop);
+                    host.__simoderLiveAdjusted.push(ch);
+                }
+            }
+            var fill = g.parent.mParentControl;
+            if (fill && Array.isArray(fill.mChildren)) {
+                var maxMid = 0;
+                var bottomCtrls = [];
+                var pBaseTop = (0, scrui_utils_1.readTrackedBaseTop)(g.parent, null);
+                for (var i = 0; i < fill.mChildren.length; i += 1) {
+                    var ch = fill.mChildren[i];
+                    if (!ch || ch === g.parent || (0, scrui_utils_1.containsCtrl)(g.parent, ch) || (0, scrui_utils_1.isSimoderCtrl)(ch)) {
+                        continue;
+                    }
+                    if ((0, scrui_utils_1.isHeaderCtrl)(ch)) {
+                        if (typeof ch.__simoderOrigTop === "number") {
+                            (0, scrui_utils_1.setCtrlTop)(ch, ch.__simoderOrigTop);
+                            delete ch.__simoderOrigTop;
+                        }
+                        continue;
+                    }
+                    var id = Number(ch.mControlID !== undefined ? ch.mControlID : ch.mID);
+                    if (id === BTN_RESUME || id === BTN_EXIT_TO_MAIN_MENU || id === BTN_QUIT_SIMCITY || (0, scrui_utils_1.findChildById)(ch, BTN_RESUME)) {
+                        bottomCtrls.push(ch);
+                        continue;
+                    }
+                    var bt = (0, scrui_utils_1.readTrackedBaseTop)(ch, null);
+                    if (bt > pBaseTop + 1) {
+                        ch.__simoderLiveBaseTop = bt;
+                        (0, scrui_utils_1.setCtrlTop)(ch, Math.round((bt + totalShift) * 10) / 10);
+                        ch.__simoderLiveLastTop = Number(ch.mTop);
+                        host.__simoderLiveAdjusted.push(ch);
+                        if ((0, scrui_utils_1.isCtrlVisible)(ch)) {
+                            maxMid = Math.max(maxMid, bt + totalShift + Number(ch.mHeight || 0));
+                        }
+                    }
+                }
+                var bottomShift = totalShift;
+                for (var i = 0; i < bottomCtrls.length; i += 1) {
+                    var bc = bottomCtrls[i];
+                    var bt = (0, scrui_utils_1.readTrackedBaseTop)(bc, findAnimationRestProp(bc, fill, ["controlTop", "top"]));
+                    if (maxMid > 0 && bt + bottomShift < maxMid + 6) {
+                        bottomShift = maxMid + 43.5 - bt;
+                    }
+                    bc.__simoderLiveBaseTop = bt;
+                    (0, scrui_utils_1.setCtrlTop)(bc, Math.round((bt + bottomShift) * 10) / 10);
+                    bc.__simoderLiveLastTop = Number(bc.mTop);
+                    host.__simoderLiveAdjusted.push(bc);
+                }
+                if (typeof fill.SetHeight === "function" && typeof fill.mHeight === "number") {
+                    var bh = (0, scrui_utils_1.readTrackedBaseHeight)(fill, findAnimationRestProp(fill, fill, ["controlHeight", "height"]));
+                    fill.__simoderLiveBaseH = bh;
+                    (0, scrui_utils_1.setCtrlHeight)(fill, Math.round(bh + bottomShift));
+                    fill.__simoderLiveLastH = Number(fill.mHeight);
+                    host.__simoderLiveAdjusted.push(fill);
+                }
+            }
+        }
+    }
+    if (host && Array.isArray(host.__simoderPendingPatches)) {
+        host.__simoderPendingPatches = host.__simoderPendingPatches.filter(function (p) { return !mountedNow[p.patchId]; });
+    }
 }
   },
   "./reconciler/scrui-forms": function(exports, module, require) {
@@ -6396,25 +9324,27 @@ function renderNativeCheckboxNode(host, doc, patchId, node, pushEvent) {
     }
     return renderUnavailable(doc, "Checkbox", sourceRef);
 }
-/** Render SimCity's `Layouts/Region/ProgressBar_horizontal.js` (`242323479` moving fill bar). */
+/** Render SimCity's `Layouts/Region/ProgressBar_horizontal.js` (`242323479` fill bar). */
 function renderNativeProgressNode(host, doc, node) {
     var sourceRef = String(node.source || "Layouts/Region/ProgressBar_horizontal.js");
     var rawTree = host && host.gameLayouts ? host.gameLayouts[sourceRef] : null;
     var rt = getScruiRoot();
+    // @summary Indeterminate shows no percentage and keeps the fill empty (never fabricate accuracy).
+    var indeterminate = node.indeterminate === true;
     var pMin = typeof node.min === "number" ? node.min : 0;
     var pMax = typeof node.max === "number" && node.max > pMin ? node.max : pMin + 100;
     var pCur = Number(node.value !== undefined && node.value !== null ? node.value : pMin);
     if (isNaN(pCur)) {
         pCur = pMin;
     }
-    var ratio = Math.max(0, Math.min(1, (pCur - pMin) / (pMax - pMin)));
+    var ratio = indeterminate ? 0 : Math.max(0, Math.min(1, (pCur - pMin) / (pMax - pMin)));
     var pct = Math.round(ratio * 100);
     var outer = doc.createElement("div");
-    outer.className = (0, cva_1.cx)("simoder-field", node.className);
+    outer.className = (0, cva_1.cx)("simoder-field", node.className, indeterminate ? "simoder-progress-indeterminate" : undefined);
     if (node.label) {
         var lbl = doc.createElement("div");
         lbl.className = "simoder-field-label achievementModuleTitle";
-        lbl.textContent = String(node.label) + " (" + pct + "%)";
+        lbl.textContent = indeterminate ? String(node.label) : String(node.label) + " (" + pct + "%)";
         outer.appendChild(lbl);
     }
     if (rt && rawTree) {
@@ -6424,18 +9354,19 @@ function renderNativeProgressNode(host, doc, node) {
         clone.left = 0;
         clone.top = 0;
         var barW = typeof node.width === "number" && node.width > 60 ? node.width : 260;
-        var barH = 20;
+        var barH = typeof node.height === "number" && node.height >= 6 ? Math.round(node.height) : 20;
+        var innerH = Math.max(6, Math.round(barH * 0.75));
         clone.width = barW;
         clone.height = barH;
         var control = (0, native_layout_registry_1.deserializeGameControl)(rt.scrui, clone, rt.parent);
         if (control && control.mRootElement) {
             control.SetPosition(0, 0, barW, barH);
             if (control.mChildren && control.mChildren[0] && typeof control.mChildren[0].SetPosition === "function") {
-                control.mChildren[0].SetPosition(0, 0, barW, 15);
+                control.mChildren[0].SetPosition(0, 0, barW, innerH);
             }
             var fillCtrl = typeof control.FindControlByID === "function" ? control.FindControlByID(242323479) : null;
             if (fillCtrl && typeof fillCtrl.SetPosition === "function") {
-                fillCtrl.SetPosition(0, 0, Math.max(0, Math.round(barW * ratio)), 15);
+                fillCtrl.SetPosition(0, 0, Math.max(0, Math.round(barW * ratio)), innerH);
             }
             outer.appendChild(registerTrackedControl(host, doc, control, barW, barH, undefined, sourceRef));
             return outer;
@@ -6453,6 +9384,8 @@ function renderNativeProgressNode(host, doc, node) {
  * Strict ES5 compatible.
  */
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.applySafeNodeStyle = applySafeNodeStyle;
+exports.attachButtonOverlays = attachButtonOverlays;
 exports.renderGameLayoutNode = renderGameLayoutNode;
 var native_layout_registry_1 = require("./native-layout-registry");
 var cva_1 = require("../utils/cva");
@@ -6483,6 +9416,104 @@ function measureTextWidthPx(doc, text) {
     catch (_e) { }
     return Math.ceil(text.length * 7.5);
 }
+function applySafeNodeStyle(el, rawStyle, textControls) {
+    if (!el || !el.style || !rawStyle || typeof rawStyle !== "object") {
+        return;
+    }
+    var textProps = {
+        color: true,
+        fontSize: true,
+        fontWeight: true,
+        fontFamily: true,
+        fontStyle: true,
+        letterSpacing: true,
+        textTransform: true,
+        textAlign: true,
+    };
+    var keys = Object.keys(rawStyle);
+    for (var i = 0; i < keys.length && i < 32; i += 1) {
+        var key = keys[i];
+        if (!/^[A-Za-z][A-Za-z0-9-]{0,63}$/.test(key)) {
+            continue;
+        }
+        if (key === "position" || key === "left" || key === "top" || key === "right" || key === "bottom") {
+            continue;
+        }
+        var val = rawStyle[key];
+        if (val === undefined || val === null) {
+            continue;
+        }
+        var str = typeof val === "number" ? String(val) + "px" : String(val);
+        if (!str || str.length > 128 || /[;{}<>]/.test(str) || /url\(|expression\(|javascript:|@import/i.test(str)) {
+            continue;
+        }
+        var cssProp = String(key).replace(/([A-Z])/g, function (_m, ch) {
+            return "-" + ch.toLowerCase();
+        });
+        if (typeof el.style.setProperty === "function") {
+            el.style.setProperty(cssProp, str, "");
+        }
+        else {
+            el.style[key] = str;
+        }
+        if (textProps[key]) {
+            for (var ti = 0; ti < textControls.length; ti += 1) {
+                var txtEl = textControls[ti] && textControls[ti].mTextElement;
+                if (!txtEl || !txtEl.style) {
+                    continue;
+                }
+                if (typeof txtEl.style.setProperty === "function") {
+                    txtEl.style.setProperty(cssProp, str, "");
+                }
+                else {
+                    txtEl.style[key] = str;
+                }
+            }
+        }
+    }
+}
+function attachButtonOverlays(doc, rootEl, outerNode) {
+    if (!rootEl || typeof rootEl.appendChild !== "function") {
+        return;
+    }
+    if (outerNode.badge) {
+        var badgeEl = doc.createElement("span");
+        badgeEl.className = "simoder-badge";
+        badgeEl.textContent = String(outerNode.badge);
+        if (badgeEl.style) {
+            badgeEl.style.position = "absolute";
+            badgeEl.style.top = "2px";
+            badgeEl.style.right = "12px";
+            badgeEl.style.zIndex = "5";
+            badgeEl.style.pointerEvents = "none";
+        }
+        rootEl.appendChild(badgeEl);
+    }
+    if (Array.isArray(outerNode.children) && typeof outerNode.__nativeRenderChild === "function") {
+        for (var i = 0; i < outerNode.children.length; i += 1) {
+            var childEl = outerNode.__nativeRenderChild(outerNode.children[i]);
+            if (!childEl) {
+                continue;
+            }
+            if (childEl.style) {
+                childEl.style.pointerEvents = "none";
+                if (!childEl.style.position) {
+                    childEl.style.position = "absolute";
+                }
+                if (!childEl.style.top && !childEl.style.bottom) {
+                    childEl.style.top = "3px";
+                }
+                if (!childEl.style.right && !childEl.style.left) {
+                    childEl.style.right = "8px";
+                }
+                if (!childEl.style.zIndex) {
+                    childEl.style.zIndex = "6";
+                }
+            }
+            rootEl.appendChild(childEl);
+        }
+    }
+}
 /**
  * Render a declarative SimCity `.layout` (`UiNodeKind::GameLayout`) inside `outerNode`
  * using `window.scrui.cControlBase.Deserialize`.
@@ -6495,7 +9526,7 @@ function renderGameLayoutNode(host, doc, patchId, outerNode, pushEvent) {
         var mgr = scrui && scrui.gUIManager;
         var anchorTarget = outerNode.anchor && mgr && mgr.FindControlByID && mgr.FindControlByID(outerNode.anchor.target);
         var anchor = anchorTarget ? outerNode.anchor : null;
-        var parent_1 = (anchorTarget && anchorTarget.mParentControl) || (mgr && mgr.GetRootWindow && mgr.GetRootWindow());
+        var parent_1 = outerNode.__nativeParentCtrl || (anchorTarget && anchorTarget.mParentControl) || (mgr && mgr.GetRootWindow && mgr.GetRootWindow());
         if (parent_1 && scrui.cControlBase && typeof scrui.cControlBase.Deserialize === "function") {
             var source = (0, native_layout_registry_1.cloneMountLayout)(host, mgr, rawTree);
             if ((outerNode.label !== undefined && outerNode.label !== null)
@@ -6673,8 +9704,14 @@ function renderGameLayoutNode(host, doc, patchId, outerNode, pushEvent) {
                     }
                     pushEvent(host, patchId, outerNode.action || "layout_click", outerNode.id, null);
                 };
-                if (anchor || outerNode.nativeTab) {
+                if ((anchor || outerNode.nativeTab || outerNode.__nativeParentCtrl) && typeof control_1.RegisterEventCallback === "function") {
                     control_1.RegisterEventCallback(scrui.kMsgTypeButtonClicked, activate);
+                }
+                if (outerNode.style) {
+                    applySafeNodeStyle(control_1.mRootElement, outerNode.style, textControls);
+                }
+                if (!outerNode.nativeTab && !isTreeRow && !outerNode.nativeDecor && !outerNode.nativeInput) {
+                    attachButtonOverlays(doc, control_1.mRootElement, outerNode);
                 }
                 host.nativeLayoutControls = host.nativeLayoutControls || [];
                 host.nativeLayoutControls.push(control_1);
@@ -6701,7 +9738,18 @@ function renderGameLayoutNode(host, doc, patchId, outerNode, pushEvent) {
                     }
                 };
                 nativeWrap.__nativeAnchor = anchor;
-                if (!anchor) {
+                if (outerNode.__nativeParentCtrl) {
+                    if (control_1.mRootElement.style) {
+                        control_1.mRootElement.style.pointerEvents = "auto";
+                    }
+                    if (!control_1.mRootElement.onclick && !outerNode.disabled) {
+                        control_1.mRootElement.onclick = activate;
+                    }
+                    if (outerNode.action && !outerNode.disabled && control_1.mRootElement.setAttribute) {
+                        control_1.mRootElement.setAttribute("data-simoder-native-action", outerNode.action);
+                    }
+                }
+                else if (!anchor) {
                     nativeWrap.style.display = isTreeRow ? "block" : "inline-block";
                     if (isTreeRow) {
                         control_1.__simoderFillWidth = true;
@@ -6780,6 +9828,1128 @@ function renderGameLayoutNode(host, doc, patchId, outerNode, pushEvent) {
         !manager || !runtime.cControlBase || typeof runtime.cControlBase.Deserialize !== "function" ?
             "scrui runtime unavailable" : "scrui mount failed";
     return (0, native_layout_registry_1.nativeControlUnavailable)(doc, outerNode.id, layoutRef, reason);
+}
+  },
+  "./reconciler/scrui-patcher": function(exports, module, require) {
+"use strict";
+/**
+ * Universal `scrui` PreHook UI patching framework.
+ *
+ * Modifies raw `scrui` JSON layout trees inside `scrui.cControlBase.Deserialize` before native
+ * controls or animations are instantiated, provides idempotent hub alignment during main-menu
+ * open/close animations (`HUB_ANIMATION_IDS`), and delegates HotReload fallback mounting to
+ * `scrui-fallback.ts`.
+ */
+var __assign = (this && this.__assign) || function () {
+    __assign = Object.assign || function(t) {
+        for (var s, i = 1, n = arguments.length; i < n; i++) {
+            s = arguments[i];
+            for (var p in s) if (Object.prototype.hasOwnProperty.call(s, p))
+                t[p] = s[p];
+        }
+        return t;
+    };
+    return __assign.apply(this, arguments);
+};
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.restoreLivePatches = void 0;
+exports.installScruiPatchHook = installScruiPatchHook;
+exports.syncScruiPatches = syncScruiPatches;
+var scrui_target_1 = require("../anchors/scrui-target");
+var scrui_layout_1 = require("./scrui-layout");
+var scrui_tree_patch_1 = require("./scrui-tree-patch");
+var scrui_fallback_1 = require("./scrui-fallback");
+Object.defineProperty(exports, "restoreLivePatches", { enumerable: true, get: function () { return scrui_fallback_1.restoreLivePatches; } });
+var scrui_utils_1 = require("../scrui-utils");
+var HUB_ANIMATION_IDS = [241354926, 244749562, 253643031, 267879713, 267897006];
+function patchesSignature(patches) {
+    var parts = [];
+    for (var i = 0; i < patches.length; i += 1) {
+        var p = patches[i];
+        parts.push([p.patchId, p.ownerGeneration, p.op, p.target || "", JSON.stringify(p.node || {})].join(":"));
+    }
+    parts.sort();
+    return parts.join("|");
+}
+function nativePatches(patches) {
+    var out = [];
+    for (var i = 0; i < patches.length; i += 1) {
+        if (patches[i] && (0, scrui_target_1.isNativeChromePatch)(patches[i])) {
+            out.push(patches[i]);
+        }
+    }
+    return out;
+}
+function patchesMatchingTree(tree, layoutPath, patches) {
+    var out = [];
+    for (var i = 0; i < patches.length; i += 1) {
+        var patch = patches[i];
+        if (!patch || (!patch.node && patch.op !== "remove")) {
+            continue;
+        }
+        var alias = (0, scrui_target_1.resolveSlotAlias)(patch);
+        var parsed = (0, scrui_target_1.parseTarget)(patch.target);
+        var explicitId = parsed && parsed.controlId !== null ? parsed.controlId : null;
+        if (explicitId !== null && (0, scrui_target_1.findTreeNodeByControlId)(tree, explicitId)) {
+            out.push(patch);
+            continue;
+        }
+        if (parsed && parsed.kind === "layout" && parsed.controlId === null) {
+            if (layoutPath && (layoutPath === parsed.layoutRef || layoutPath.indexOf(parsed.layoutRef) !== -1)) {
+                out.push(patch);
+            }
+            continue;
+        }
+        if (alias && alias.targetControlId && (0, scrui_target_1.findTreeNodeByControlId)(tree, alias.targetControlId)) {
+            out.push(patch);
+            continue;
+        }
+        if (alias && alias.containerControlId && (0, scrui_target_1.findTreeNodeByControlId)(tree, alias.containerControlId)) {
+            out.push(patch);
+            continue;
+        }
+        if (alias && alias.targetClassName && (0, scrui_target_1.findTreeNodeByStyleClass)(tree, alias.targetClassName)) {
+            out.push(patch);
+        }
+    }
+    var matchedIds = Object.create(null);
+    for (var i = 0; i < out.length; i += 1) {
+        matchedIds[out[i].patchId] = true;
+        if (out[i].node && out[i].node.id) {
+            matchedIds[String(out[i].node.id)] = true;
+        }
+    }
+    for (var i = 0; i < patches.length; i += 1) {
+        var p = patches[i];
+        if (p && out.indexOf(p) === -1 && (p.op === "insert_before" || p.op === "insert_after") && p.target && matchedIds[p.target]) {
+            out.push(p);
+        }
+    }
+    return out;
+}
+function walkControls(root, visit) {
+    if (!root || typeof root !== "object") {
+        return;
+    }
+    visit(root);
+    var children = Array.isArray(root.mChildren) ? root.mChildren : [];
+    for (var i = 0; i < children.length; i += 1) {
+        walkControls(children[i], visit);
+    }
+}
+function finalizeInjectedControl(host, doc, ctrl, descriptor) {
+    var node = descriptor.node || {};
+    var textControls = [];
+    var kids = Array.isArray(ctrl.mChildren) ? ctrl.mChildren : [];
+    for (var i = 0; i < kids.length; i += 1) {
+        if (kids[i] && typeof kids[i].SetText === "function") {
+            textControls.push(kids[i]);
+        }
+    }
+    var fullLabel = node.label !== undefined && node.label !== null
+        ? String(node.label) + (node.badge ? " (" + node.badge + ")" : "")
+        : null;
+    if (fullLabel !== null) {
+        for (var i = 0; i < textControls.length; i += 1) {
+            textControls[i].SetText(fullLabel);
+        }
+    }
+    if (typeof node.disabled === "boolean" && typeof ctrl.SetEnabled === "function") {
+        ctrl.SetEnabled(!node.disabled);
+    }
+    if (node.tooltip && typeof ctrl.SetTooltipText === "function") {
+        ctrl.SetTooltipText(String(node.tooltip));
+    }
+    if (node.style) {
+        (0, scrui_layout_1.applySafeNodeStyle)(ctrl.mRootElement, node.style, textControls);
+    }
+    var scrui = (0, scrui_utils_1.getScrui)();
+    var activate = function () {
+        if (node.disabled) {
+            return;
+        }
+        descriptor.emit(host, descriptor.patchId, node.action || "layout_click", node.id || null, null);
+    };
+    if (typeof ctrl.RegisterEventCallback === "function" && scrui) {
+        ctrl.RegisterEventCallback(scrui.kMsgTypeButtonClicked, activate);
+    }
+    if (ctrl.mRootElement) {
+        if (!ctrl.mRootElement.onclick && !node.disabled) {
+            ctrl.mRootElement.onclick = activate;
+        }
+        if (node.action && ctrl.mRootElement.setAttribute) {
+            ctrl.mRootElement.setAttribute("data-simoder-native-action", String(node.action));
+        }
+        if ((node.badge !== undefined && node.badge !== null) || Array.isArray(node.children)) {
+            var renderChild_1 = host && host.__simoderRenderChild ? host.__simoderRenderChild : function () { return null; };
+            (0, scrui_layout_1.attachButtonOverlays)(doc, ctrl.mRootElement, __assign(__assign({}, node), { __nativeRenderChild: function (childNode) {
+                    return renderChild_1(descriptor.patchId, childNode, descriptor.emit);
+                } }));
+        }
+    }
+}
+function registerAppliedTree(host, doc, rootCtrl, result, descriptors) {
+    if (!host || !rootCtrl) {
+        return;
+    }
+    host.__simoderTreePanels = Array.isArray(host.__simoderTreePanels) ? host.__simoderTreePanels : [];
+    host.__simoderAdopted = Array.isArray(host.__simoderAdopted) ? host.__simoderAdopted : [];
+    host.__simoderHubControls = Array.isArray(host.__simoderHubControls) ? host.__simoderHubControls : [];
+    var descriptorByPatch = Object.create(null);
+    for (var i = 0; i < descriptors.length; i += 1) {
+        descriptorByPatch[descriptors[i].patchId] = descriptors[i];
+    }
+    var known = Object.create(null);
+    for (var i = 0; i < host.__simoderAdopted.length; i += 1) {
+        known[host.__simoderAdopted[i].patchId] = true;
+    }
+    walkControls(rootCtrl, function (ctrl) {
+        var ud = ctrl && ctrl.mUserData;
+        if (!ud || typeof ud !== "object") {
+            return;
+        }
+        if (ud.simoderPatchId && !known[String(ud.simoderPatchId)]) {
+            var patchId = String(ud.simoderPatchId);
+            known[patchId] = true;
+            if (ctrl.mRootElement && ctrl.mRootElement.setAttribute) {
+                ctrl.mRootElement.setAttribute("data-simoder-patch", patchId);
+                ctrl.mRootElement.setAttribute("data-simoder-generation", String(ud.simoderGeneration || 0));
+            }
+            var desc = descriptorByPatch[patchId];
+            if (desc) {
+                finalizeInjectedControl(host, doc, ctrl, desc);
+            }
+            var isHub = ud.simoderHubInjected === true || String(ud.simoderGroupKey || "").indexOf("alias:main.menu") === 0;
+            host.__simoderAdopted.push({ control: ctrl, patchId: patchId, groupKey: String(ud.simoderGroupKey || ""), isMainMenu: isHub });
+            if (isHub && host.__simoderHubControls.indexOf(ctrl) === -1) {
+                host.__simoderHubControls.push(ctrl);
+            }
+        }
+        if (ud.simoderShift && typeof ud.simoderShift === "object") {
+            ctrl.__simoderBaseTop = Number(ud.simoderShift.baseTop);
+            ctrl.__simoderAppliedTopShift = Number(ud.simoderShift.delta || 0);
+            ctrl.__simoderLastSetTop = Number(ctrl.mTop);
+            ctrl.__simoderTreeGroupKey = String(ud.simoderGroupKey || "");
+            (0, scrui_utils_1.trackAdjusted)(host, ctrl);
+        }
+        if (ud.simoderHeightShift && typeof ud.simoderHeightShift === "object") {
+            ctrl.__simoderBaseHeight = Number(ud.simoderHeightShift.baseHeight);
+            ctrl.__simoderAppliedHeightShift = Number(ud.simoderHeightShift.delta || 0);
+            ctrl.__simoderLastSetHeight = Number(ctrl.mHeight);
+            ctrl.__simoderTreeGroupKey = String(ud.simoderGroupKey || "");
+            (0, scrui_utils_1.trackAdjusted)(host, ctrl);
+        }
+    });
+    host.__simoderTreePanels.push({ rootCtrl: rootCtrl, groups: result.groups });
+}
+function pruneAndTeardown(host, keepGroupKeys) {
+    var panels = host && Array.isArray(host.__simoderTreePanels) ? host.__simoderTreePanels : [];
+    var keptPanels = [];
+    for (var i = 0; i < panels.length; i += 1) {
+        if (panels[i] && panels[i].rootCtrl && !panels[i].rootCtrl.mPrivate_IsDestroyed) {
+            keptPanels.push(panels[i]);
+        }
+    }
+    if (host) {
+        host.__simoderTreePanels = keptPanels;
+    }
+    var adopted = host && Array.isArray(host.__simoderAdopted) ? host.__simoderAdopted : [];
+    var keptAdopted = [];
+    for (var i = 0; i < adopted.length; i += 1) {
+        var entry = adopted[i];
+        if (!entry || !entry.control || entry.control.mPrivate_IsDestroyed) {
+            continue;
+        }
+        if (keepGroupKeys && !keepGroupKeys[entry.groupKey]) {
+            if (typeof entry.control.DestroyControl === "function") {
+                try {
+                    entry.control.DestroyControl();
+                }
+                catch (_e) { }
+            }
+            continue;
+        }
+        keptAdopted.push(entry);
+    }
+    if (host) {
+        host.__simoderAdopted = keptAdopted;
+        host.__simoderHubControls = keptAdopted.filter(function (e) { return e.isMainMenu; }).map(function (e) { return e.control; });
+    }
+    var adjusted = host && Array.isArray(host.__simoderContainerAdjusted) ? host.__simoderContainerAdjusted : [];
+    var keptAdjusted = [];
+    for (var i = 0; i < adjusted.length; i += 1) {
+        var ctrl = adjusted[i];
+        if (!ctrl || ctrl.mPrivate_IsDestroyed) {
+            continue;
+        }
+        var gk = String(ctrl.__simoderTreeGroupKey || "");
+        if (keepGroupKeys && gk && !keepGroupKeys[gk]) {
+            if (typeof ctrl.__simoderBaseTop === "number") {
+                (0, scrui_utils_1.setCtrlTop)(ctrl, ctrl.__simoderBaseTop);
+            }
+            if (typeof ctrl.__simoderBaseHeight === "number") {
+                (0, scrui_utils_1.setCtrlHeight)(ctrl, ctrl.__simoderBaseHeight);
+            }
+            delete ctrl.__simoderBaseTop;
+            delete ctrl.__simoderAppliedTopShift;
+            delete ctrl.__simoderLastSetTop;
+            delete ctrl.__simoderBaseHeight;
+            delete ctrl.__simoderAppliedHeightShift;
+            delete ctrl.__simoderLastSetHeight;
+            delete ctrl.__simoderTreeGroupKey;
+            continue;
+        }
+        keptAdjusted.push(ctrl);
+    }
+    if (host) {
+        host.__simoderContainerAdjusted = keptAdjusted;
+    }
+}
+function installScruiPatchHook(host, doc) {
+    var scrui = (0, scrui_utils_1.getScrui)();
+    if (!scrui) {
+        return;
+    }
+    if (scrui.cControlBase && typeof scrui.cControlBase.Deserialize === "function" && !scrui.cControlBase.Deserialize.__simoderPatched) {
+        var originalDeserialize_1 = scrui.cControlBase.Deserialize;
+        var wrappedDeserialize = function (tree, parent, ctx) {
+            var activeHost = host || (typeof window !== "undefined" ? window.__simoderUiHost : null);
+            var workingTree = tree;
+            var applied = null;
+            var matchedPatches = [];
+            if (activeHost && ctx === undefined && tree && typeof tree === "object" && !activeHost.__simoderSuppressTreePatch) {
+                var allPatches = activeHost.__simoderScruiPatches || [];
+                if (allPatches.length > 0) {
+                    var layoutPath = (0, scrui_target_1.findLayoutPathForTree)(activeHost, tree);
+                    matchedPatches = patchesMatchingTree(tree, layoutPath, allPatches);
+                    if (matchedPatches.length > 0) {
+                        try {
+                            workingTree = (0, scrui_target_1.cloneTree)(tree);
+                            applied = (0, scrui_tree_patch_1.applyPatchesToLayoutTree)(activeHost, workingTree, layoutPath, matchedPatches);
+                            if (applied.groups.length === 0) {
+                                workingTree = tree;
+                                applied = null;
+                            }
+                        }
+                        catch (_e) {
+                            workingTree = tree;
+                            applied = null;
+                        }
+                    }
+                }
+            }
+            var control = originalDeserialize_1.call(this, workingTree, parent, ctx);
+            if (applied && control) {
+                registerAppliedTree(activeHost, doc, control, applied, matchedPatches);
+            }
+            return control;
+        };
+        wrappedDeserialize.__simoderPatched = true;
+        wrappedDeserialize.__simoderOriginal = originalDeserialize_1;
+        scrui.cControlBase.Deserialize = wrappedDeserialize;
+    }
+    if (scrui.cAnimation && scrui.cAnimation.prototype && typeof scrui.cAnimation.prototype.Update === "function" && !scrui.cAnimation.prototype.Update.__simoderPatched) {
+        var originalUpdate_1 = scrui.cAnimation.prototype.Update;
+        var wrappedUpdate = function () {
+            var result = originalUpdate_1.apply(this, arguments);
+            var activeHost = host || (typeof window !== "undefined" ? window.__simoderUiHost : null);
+            if (activeHost && !activeHost.__simoderSuppressTreePatch && this && HUB_ANIMATION_IDS.indexOf(Number(this.mID)) !== -1) {
+                (0, scrui_fallback_1.alignHubControlsToVisibleSiblings)(activeHost);
+            }
+            return result;
+        };
+        wrappedUpdate.__simoderPatched = true;
+        scrui.cAnimation.prototype.Update = wrappedUpdate;
+    }
+}
+function syncScruiPatches(host, doc, activePatches, renderChild, shouldReconcile, currentPhase, activeViews) {
+    installScruiPatchHook(host, doc);
+    if (!host) {
+        return;
+    }
+    var patches = nativePatches(activePatches || []);
+    host.__simoderScruiPatches = patches;
+    host.__simoderRenderChild = renderChild;
+    host.__simoderDoc = doc;
+    if (!shouldReconcile) {
+        var pending = Array.isArray(host.__simoderPendingPatches) ? host.__simoderPendingPatches : [];
+        if (pending.length > 0) {
+            (0, scrui_fallback_1.mountMissingLiveAliasOrTarget)(host, doc, pending, finalizeInjectedControl, currentPhase, activeViews);
+        }
+        return;
+    }
+    var panels = Array.isArray(host.__simoderTreePanels) ? host.__simoderTreePanels : [];
+    var keepGroupKeys = Object.create(null);
+    for (var p = 0; p < panels.length; p += 1) {
+        var _loop_1 = function (g) {
+            var grp = panels[p].groups[g];
+            var current = patches.filter(function (c) { return grp.patchIds.indexOf(c.patchId) !== -1; });
+            if (patchesSignature(current) === grp.signature && current.length === grp.patchIds.length) {
+                keepGroupKeys[grp.groupKey] = true;
+            }
+        };
+        for (var g = 0; g < panels[p].groups.length; g += 1) {
+            _loop_1(g);
+        }
+    }
+    pruneAndTeardown(host, keepGroupKeys);
+    (0, scrui_fallback_1.restoreLivePatches)(host, currentPhase);
+    var adoptedIds = Object.create(null);
+    var adopted = Array.isArray(host.__simoderAdopted) ? host.__simoderAdopted : [];
+    for (var i = 0; i < adopted.length; i += 1) {
+        if (adopted[i] && adopted[i].control && !adopted[i].control.mPrivate_IsDestroyed) {
+            adoptedIds[adopted[i].patchId] = true;
+        }
+    }
+    var missing = patches.filter(function (p) { return !adoptedIds[p.patchId]; });
+    host.__simoderPendingPatches = missing.slice();
+    if (missing.length > 0) {
+        (0, scrui_fallback_1.mountMissingLiveAliasOrTarget)(host, doc, missing, finalizeInjectedControl, currentPhase, activeViews);
+    }
+    if (currentPhase === "main.menu") {
+        (0, scrui_fallback_1.alignHubControlsToVisibleSiblings)(host);
+    }
+}
+  },
+  "./reconciler/scrui-tree-flow": function(exports, module, require) {
+"use strict";
+/**
+ * Pre-deserialization reflow & embedded animation keyframe helpers for `scrui-tree-patch.ts`.
+ */
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.numeric = numeric;
+exports.nodeTop = nodeTop;
+exports.nodeHeight = nodeHeight;
+exports.isVisibleTreeNode = isVisibleTreeNode;
+exports.animationRestTop = animationRestTop;
+exports.findFillPanelAncestor = findFillPanelAncestor;
+exports.recordNodeShift = recordNodeShift;
+exports.patchEmbeddedKeyframes = patchEmbeddedKeyframes;
+exports.isHeaderNode = isHeaderNode;
+exports.isBottomGroupNode = isBottomGroupNode;
+exports.shiftPanelLower = shiftPanelLower;
+var scrui_target_1 = require("../anchors/scrui-target");
+var TOP_PROPERTIES = ["controlTop", "top"];
+var HEIGHT_PROPERTIES = ["controlHeight", "height"];
+var BOTTOM_GROUP_CLEARANCE = 43.5;
+var BOTTOM_GROUP_GAP = 6;
+function numeric(value) {
+    var n = Number(value);
+    return isFinite(n) ? n : null;
+}
+function nodeTop(node) {
+    var top = numeric(node && node.top);
+    return top === null ? 0 : top;
+}
+function nodeHeight(node) {
+    var height = numeric(node && node.height);
+    return height === null ? 30 : height;
+}
+function isVisibleTreeNode(node) {
+    return !!node && typeof node === "object" && numeric(node.top) !== null && node.visibility !== false;
+}
+/** @summary Last keyframe value of a node's embedded controlTop timeline, if any. */
+function animationRestTop(tree, node) {
+    if (!node) {
+        return null;
+    }
+    var id = Number(node.instanceID);
+    if (!isFinite(id)) {
+        return null;
+    }
+    var queue = tree ? [tree] : [];
+    while (queue.length > 0) {
+        var cur = queue.shift();
+        if (!cur || typeof cur !== "object") {
+            continue;
+        }
+        var animations = Array.isArray(cur.animations) ? cur.animations : [];
+        for (var a = 0; a < animations.length; a += 1) {
+            var timelines = animations[a] && Array.isArray(animations[a].controlTimelines) ? animations[a].controlTimelines : [];
+            for (var i = 0; i < timelines.length; i += 1) {
+                var timeline = timelines[i];
+                if (Number(timeline && timeline.animatedControlIID) !== id) {
+                    continue;
+                }
+                var properties = Array.isArray(timeline.propertyTimelines) ? timeline.propertyTimelines : [];
+                for (var p = 0; p < properties.length; p += 1) {
+                    if (String(properties[p].propertyID) !== "controlTop") {
+                        continue;
+                    }
+                    var keyframes = Array.isArray(properties[p].keyFrames) ? properties[p].keyFrames : [];
+                    if (keyframes.length === 0) {
+                        break;
+                    }
+                    var last = numeric(keyframes[keyframes.length - 1].value);
+                    if (last !== null) {
+                        return last;
+                    }
+                }
+            }
+        }
+        var children = Array.isArray(cur.children) ? cur.children : [];
+        for (var i = 0; i < children.length; i += 1) {
+            queue.push(children[i]);
+        }
+    }
+    return null;
+}
+/** @summary Find the surrounding `Panel_flatFill` fill panel of a container node. */
+function findFillPanelAncestor(tree, container) {
+    var current = container;
+    while (current && current !== tree) {
+        var parent_1 = (0, scrui_target_1.findTreeNodeParent)(tree, current);
+        if (!parent_1) {
+            break;
+        }
+        var drawable = parent_1.drawable || {};
+        var styles = drawable.cssStyles || drawable.nineSliceStyles || [];
+        for (var i = 0; i < styles.length; i += 1) {
+            var style = String(styles[i]);
+            if (style.indexOf("Panel_flatFill") !== -1 || style.indexOf("FE_MainMenu") !== -1) {
+                return parent_1;
+            }
+        }
+        current = parent_1;
+    }
+    return null;
+}
+function recordNodeShift(node, baseTop, delta, groupKey) {
+    var existing = node.userData && typeof node.userData === "object" ? node.userData : {};
+    var previous = existing.simoderShift && typeof existing.simoderShift === "object" ? existing.simoderShift : null;
+    existing.simoderShift = {
+        baseTop: previous ? Number(previous.baseTop) : baseTop,
+        delta: previous ? Number(previous.delta || 0) + delta : delta,
+    };
+    existing.simoderGroupKey = groupKey;
+    node.userData = existing;
+}
+/** @summary Rewrite embedded animation keyframes for shifted top/height controls. */
+function patchEmbeddedKeyframes(tree, topShifts, heightShifts) {
+    var queue = tree ? [tree] : [];
+    while (queue.length > 0) {
+        var node = queue.shift();
+        if (!node || typeof node !== "object") {
+            continue;
+        }
+        var animations = Array.isArray(node.animations) ? node.animations : [];
+        for (var a = 0; a < animations.length; a += 1) {
+            var timelines = animations[a] && Array.isArray(animations[a].controlTimelines) ? animations[a].controlTimelines : [];
+            for (var t = 0; t < timelines.length; t += 1) {
+                var timeline = timelines[t];
+                var animatedId = Number(timeline && timeline.animatedControlIID);
+                var topDelta = 0;
+                var heightDelta = 0;
+                for (var s = 0; s < topShifts.length; s += 1) {
+                    if (topShifts[s].instanceId === animatedId) {
+                        topDelta += topShifts[s].delta;
+                    }
+                }
+                for (var s = 0; s < heightShifts.length; s += 1) {
+                    if (heightShifts[s].instanceId === animatedId) {
+                        heightDelta += heightShifts[s].delta;
+                    }
+                }
+                if (topDelta === 0 && heightDelta === 0) {
+                    continue;
+                }
+                var propertyTimelines = Array.isArray(timeline.propertyTimelines) ? timeline.propertyTimelines : [];
+                for (var p = 0; p < propertyTimelines.length; p += 1) {
+                    var property = propertyTimelines[p];
+                    var propertyId = String((property && property.propertyID) || "");
+                    var isTop = TOP_PROPERTIES.indexOf(propertyId) !== -1;
+                    var isHeight = HEIGHT_PROPERTIES.indexOf(propertyId) !== -1;
+                    if (!isTop && !isHeight) {
+                        continue;
+                    }
+                    var keyframes = Array.isArray(property.keyFrames) ? property.keyFrames : [];
+                    for (var k = 0; k < keyframes.length; k += 1) {
+                        var value = numeric(keyframes[k] && keyframes[k].value);
+                        if (value === null) {
+                            continue;
+                        }
+                        if (isTop) {
+                            keyframes[k].value = Math.round((value + topDelta) * 10) / 10;
+                        }
+                        else if (heightDelta !== 0 && value > 100) {
+                            keyframes[k].value = Math.round((value + heightDelta) * 10) / 10;
+                        }
+                    }
+                }
+            }
+        }
+        var children = Array.isArray(node.children) ? node.children : [];
+        for (var c = 0; c < children.length; c += 1) {
+            queue.push(children[c]);
+        }
+    }
+}
+function isHeaderNode(node) {
+    var drawable = (node && node.drawable) || {};
+    var styles = drawable.cssStyles || drawable.nineSliceStyles || [];
+    for (var i = 0; i < styles.length; i += 1) {
+        if (String(styles[i]).indexOf("FE_Header_BG") !== -1) {
+            return true;
+        }
+    }
+    return false;
+}
+function hasChildControlId(node, id) {
+    if (!node || typeof node !== "object") {
+        return false;
+    }
+    if (Number(node.controlID) === id) {
+        return true;
+    }
+    var kids = Array.isArray(node.children) ? node.children : [];
+    for (var i = 0; i < kids.length; i += 1) {
+        if (hasChildControlId(kids[i], id)) {
+            return true;
+        }
+    }
+    return false;
+}
+function isBottomGroupNode(node) {
+    if (!node || typeof node !== "object") {
+        return false;
+    }
+    var id = Number(node.controlID);
+    if (id === 225389358 || id === 158422761 || id === 246114684) {
+        return true;
+    }
+    return hasChildControlId(node, 225389358);
+}
+/** @summary Shift the panel-level controls below the anchor group (Save/Load/divider/bottom). */
+function shiftPanelLower(tree, fill, groupParent, totalShift, record, groupKey) {
+    if (!fill) {
+        return totalShift;
+    }
+    var kids = Array.isArray(fill.children) ? fill.children : [];
+    var parentBottom = nodeTop(groupParent) + nodeHeight(groupParent);
+    var maxMiddleBottom = 0;
+    var bottomNodes = [];
+    for (var i = 0; i < kids.length; i += 1) {
+        var node = kids[i];
+        if (!node || node === groupParent || isHeaderNode(node)) {
+            continue;
+        }
+        if (isBottomGroupNode(node)) {
+            bottomNodes.push(node);
+            continue;
+        }
+        if (isVisibleTreeNode(node) && nodeTop(node) > parentBottom - 1) {
+            var baseTop = nodeTop(node);
+            node.top = Math.round((baseTop + totalShift) * 10) / 10;
+            recordNodeShift(node, baseTop, totalShift, groupKey);
+            record.shifted.push({ instanceId: Number(node.instanceID), baseTop: baseTop, delta: totalShift });
+            var bottom = baseTop + totalShift + nodeHeight(node);
+            if (bottom > maxMiddleBottom) {
+                maxMiddleBottom = bottom;
+            }
+        }
+    }
+    var bottomExtra = totalShift;
+    for (var i = 0; i < bottomNodes.length; i += 1) {
+        var node = bottomNodes[i];
+        var baseTop = nodeTop(node);
+        var animRest = animationRestTop(tree, node);
+        var effectiveBase = animRest !== null ? animRest : baseTop;
+        if (maxMiddleBottom > 0 && effectiveBase + bottomExtra < maxMiddleBottom + BOTTOM_GROUP_GAP) {
+            bottomExtra = maxMiddleBottom + BOTTOM_GROUP_CLEARANCE - effectiveBase;
+        }
+        node.top = Math.round((baseTop + bottomExtra) * 10) / 10;
+        recordNodeShift(node, baseTop, bottomExtra, groupKey);
+        record.shifted.push({ instanceId: Number(node.instanceID), baseTop: baseTop, delta: bottomExtra });
+    }
+    return bottomExtra;
+}
+  },
+  "./reconciler/scrui-tree-patch": function(exports, module, require) {
+"use strict";
+/**
+ * Pre-deserialization layout-tree transform for the universal `scrui` patcher.
+ *
+ * Runs inside the `scrui.cControlBase.Deserialize` hook on a private clone of the raw
+ * layout tree, before any native control is instantiated. It injects cloned sibling
+ * definitions, shifts the surrounding controls, grows the enclosing fill panel and rewrites
+ * the embedded `cAnimation` keyframes so the panel renders at its final geometry from frame 0.
+ */
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.applyPatchesToLayoutTree = applyPatchesToLayoutTree;
+var scrui_target_1 = require("../anchors/scrui-target");
+var scrui_tree_flow_1 = require("./scrui-tree-flow");
+function signatureOf(patches) {
+    var parts = [];
+    for (var i = 0; i < patches.length; i += 1) {
+        var patch = patches[i];
+        parts.push([patch.patchId, patch.ownerGeneration, patch.op, patch.target || "", JSON.stringify(patch.node || {})].join(":"));
+    }
+    parts.sort();
+    return parts.join("|");
+}
+function sameRef(a, b) {
+    if (!a || !b) {
+        return false;
+    }
+    var normalize = function (value) {
+        return value.replace(/^0x/i, "").toLowerCase();
+    };
+    return normalize(a) === normalize(b);
+}
+function matchesLayout(patch, layoutPath, hasExplicitControlId) {
+    var parsed = (0, scrui_target_1.parseTarget)(patch.target);
+    if (!parsed || parsed.kind !== "layout" || hasExplicitControlId) {
+        return true;
+    }
+    if (!layoutPath) {
+        return false;
+    }
+    if (!parsed.layoutRef) {
+        return true;
+    }
+    if (sameRef(parsed.layoutRef, layoutPath)) {
+        return true;
+    }
+    var tail = layoutPath.lastIndexOf("!");
+    if (tail !== -1) {
+        var instance = layoutPath.slice(tail + 1).split(".")[0];
+        if (instance && sameRef(parsed.layoutRef, instance)) {
+            return true;
+        }
+    }
+    return false;
+}
+/** @summary The hub buttons inside the main-menu button container. */
+function hubButtonNodes(container) {
+    var kids = Array.isArray(container.children) ? container.children : [];
+    var out = [];
+    for (var i = 0; i < kids.length; i += 1) {
+        var kid = kids[i];
+        if (!kid || kid.type !== "cButton") {
+            continue;
+        }
+        var images = kid.drawable && Array.isArray(kid.drawable.images) ? kid.drawable.images : [];
+        var isHub = images.length > 0 && String(images[0]).indexOf("Button_HUB") !== -1;
+        var knownId = Number(kid.controlID);
+        if (isHub || knownId === 237051575 || knownId === 237051648 || knownId === 237051652) {
+            out.push(kid);
+        }
+    }
+    return out;
+}
+function resolveAnchor(tree, patch, alias) {
+    var parsed = (0, scrui_target_1.parseTarget)(patch.target);
+    var explicitId = parsed && parsed.controlId !== null ? parsed.controlId : null;
+    var targetId = explicitId !== null ? explicitId : alias && alias.targetControlId ? alias.targetControlId : null;
+    if (targetId !== null) {
+        var anchor = (0, scrui_target_1.findTreeNodeByControlId)(tree, targetId);
+        if (!anchor) {
+            return null;
+        }
+        var parent_1 = (0, scrui_target_1.findTreeNodeParent)(tree, anchor);
+        return parent_1 ? { anchor: anchor, parent: parent_1, controlId: targetId, appendToBottom: false } : null;
+    }
+    if (parsed && parsed.kind === "layout" && parsed.controlId === null) {
+        // A bare layout target anchors to the first identified child of that layout.
+        var kids = Array.isArray(tree.children) ? tree.children : [];
+        for (var i = 0; i < kids.length; i += 1) {
+            var kid = kids[i];
+            if (kid && kid.controlID !== undefined && (0, scrui_tree_flow_1.numeric)(kid.top) !== null) {
+                return { anchor: kid, parent: tree, controlId: null, appendToBottom: false };
+            }
+        }
+        return null;
+    }
+    if (alias && alias.containerControlId) {
+        var container = (0, scrui_target_1.findTreeNodeByControlId)(tree, alias.containerControlId);
+        if (!container) {
+            return null;
+        }
+        var buttons = hubButtonNodes(container);
+        if (buttons.length === 0) {
+            return null;
+        }
+        buttons.sort(function (a, b) {
+            return (0, scrui_tree_flow_1.nodeTop)(a) - (0, scrui_tree_flow_1.nodeTop)(b);
+        });
+        return { anchor: buttons[buttons.length - 1], parent: container, controlId: alias.containerControlId, appendToBottom: true };
+    }
+    if (alias && alias.targetClassName) {
+        var anchor = (0, scrui_target_1.findTreeNodeByStyleClass)(tree, alias.targetClassName);
+        if (!anchor) {
+            return null;
+        }
+        var parent_2 = (0, scrui_target_1.findTreeNodeParent)(tree, anchor);
+        return parent_2 ? { anchor: anchor, parent: parent_2, controlId: null, appendToBottom: false } : null;
+    }
+    return null;
+}
+function buildDefinition(host, tree, patch, templateNode, alias, anchorWidth, anchorHeight, groupKey) {
+    var node = patch.node || {};
+    var def = null;
+    var explicitSource = typeof node.source === "string" && node.source.length > 0 ? node.source : "";
+    if (explicitSource) {
+        def = (0, scrui_target_1.resolveTemplateDefinition)(host, explicitSource);
+        if (!def) {
+            var hashIdx = explicitSource.lastIndexOf("#");
+            var cid = hashIdx !== -1 ? Number(explicitSource.slice(hashIdx + 1)) : NaN;
+            if (isFinite(cid)) {
+                var matched = (0, scrui_target_1.findTreeNodeByControlId)(tree, cid);
+                if (matched) {
+                    def = (0, scrui_target_1.cloneTree)(matched);
+                }
+            }
+        }
+    }
+    else {
+        if (alias && alias.defaultLayoutRef) {
+            def = (0, scrui_target_1.resolveTemplateDefinition)(host, alias.defaultLayoutRef);
+        }
+        if (!def && alias && alias.templateControlId) {
+            var canonical = (0, scrui_target_1.findTreeNodeByControlId)(tree, alias.templateControlId);
+            if (canonical) {
+                def = (0, scrui_target_1.cloneTree)(canonical);
+            }
+        }
+        if (!def) {
+            def = (0, scrui_target_1.cloneTree)(templateNode);
+        }
+    }
+    if (!def && typeof node.value === "string" && node.value.length > 0) {
+        def = (0, scrui_target_1.resolveTemplateDefinition)(host, node.value);
+    }
+    if (!def) {
+        return null;
+    }
+    (0, scrui_target_1.sanitizeTemplateDefinition)(def);
+    var tplWidth = (0, scrui_tree_flow_1.numeric)(def.width) !== null ? Number(def.width) : anchorWidth;
+    var tplHeight = (0, scrui_tree_flow_1.numeric)(def.height) !== null ? Number(def.height) : anchorHeight;
+    var width = typeof node.width === "number" && node.width > 0 ? node.width : tplWidth;
+    var height = typeof node.height === "number" && node.height > 0 ? node.height : tplHeight;
+    def.instanceID = (0, scrui_target_1.nextTreeInstanceId)(tree, Math.max(1000, Number(def.instanceID || 0)));
+    (0, scrui_target_1.applyTemplateOverrides)(def, patch, width, height, def.instanceID);
+    if (!def.userData || typeof def.userData !== "object") {
+        def.userData = {};
+    }
+    def.userData.simoderGroupKey = groupKey;
+    return def;
+}
+function collectGroups(tree, layoutPath, patches) {
+    var groups = [];
+    var byKey = Object.create(null);
+    var pending = [];
+    for (var i = 0; i < patches.length; i += 1) {
+        var patch = patches[i];
+        if (!patch || (!patch.node && patch.op !== "remove")) {
+            continue;
+        }
+        var alias = (0, scrui_target_1.resolveSlotAlias)(patch);
+        var parsed = (0, scrui_target_1.parseTarget)(patch.target);
+        if (!matchesLayout(patch, layoutPath, !!(parsed && parsed.controlId !== null))) {
+            continue;
+        }
+        var resolved = resolveAnchor(tree, patch, alias);
+        if (!resolved) {
+            pending.push(patch);
+            continue;
+        }
+        var key = alias
+            ? "alias:" + alias.view + "." + alias.slot
+            : parsed && parsed.kind === "layout"
+                ? "layout:" + parsed.layoutRef + "#" + String(parsed.controlId === null ? "" : parsed.controlId)
+                : "control:" + String(parsed && parsed.controlId !== null ? parsed.controlId : "?");
+        if (byKey[key] === undefined) {
+            byKey[key] = groups.length;
+            groups.push({ key: key, anchor: resolved.anchor, parent: resolved.parent, alias: alias, patches: [], controlId: resolved.controlId, appendToBottom: resolved.appendToBottom });
+        }
+        groups[byKey[key]].patches.push(patch);
+    }
+    // Ordering-only operations (`insert_before`/`insert_after` a sibling patch id) join the
+    // group of the patch they reference.
+    if (pending.length > 0) {
+        var groupByPatch = Object.create(null);
+        for (var g = 0; g < groups.length; g += 1) {
+            for (var p = 0; p < groups[g].patches.length; p += 1) {
+                groupByPatch[groups[g].patches[p].patchId] = g;
+                var nodeId = groups[g].patches[p].node && groups[g].patches[p].node.id;
+                if (nodeId) {
+                    groupByPatch[String(nodeId)] = g;
+                }
+            }
+        }
+        for (var i = 0; i < pending.length; i += 1) {
+            var patch = pending[i];
+            if ((patch.op === "insert_before" || patch.op === "insert_after") && patch.target && groupByPatch[patch.target] !== undefined) {
+                groups[groupByPatch[patch.target]].patches.push(patch);
+            }
+        }
+    }
+    return groups;
+}
+function applyGroup(host, tree, group) {
+    var parent = group.parent;
+    var ordered = (0, scrui_target_1.orderPatches)(group.patches, group.alias ? group.alias.defaultOp : "insert_after");
+    var rowGapFallback = group.alias ? group.alias.rowGap : 6;
+    var anchorTop = (0, scrui_tree_flow_1.nodeTop)(group.anchor);
+    var anchorHeight = (0, scrui_tree_flow_1.nodeHeight)(group.anchor);
+    var anchorWidth = (0, scrui_tree_flow_1.numeric)(group.anchor.width) !== null ? Number(group.anchor.width) : 168;
+    var anchorLeft = (0, scrui_tree_flow_1.numeric)(group.anchor.left) !== null ? Number(group.anchor.left) : 0;
+    var record = {
+        groupKey: group.key,
+        anchorControlId: group.controlId,
+        anchorInstanceId: (0, scrui_tree_flow_1.numeric)(group.anchor.instanceID),
+        parentInstanceId: (0, scrui_tree_flow_1.numeric)(parent.instanceID),
+        view: group.alias ? group.alias.view : group.patches[0].view || "",
+        slot: group.alias ? group.alias.slot : group.patches[0].slot || "menu.actions",
+        patchIds: [],
+        signature: signatureOf(ordered),
+        rowGap: rowGapFallback,
+        inserted: [],
+        shifted: [],
+        background: null,
+    };
+    // --- Main-menu hub: append after the last hub button (frame-0, rides the container). ---
+    if (group.appendToBottom) {
+        var buttons = hubButtonNodes(parent).sort(function (a, b) {
+            var ra = (0, scrui_tree_flow_1.animationRestTop)(tree, a);
+            var rb = (0, scrui_tree_flow_1.animationRestTop)(tree, b);
+            return (ra !== null ? ra : (0, scrui_tree_flow_1.nodeTop)(a)) - (rb !== null ? rb : (0, scrui_tree_flow_1.nodeTop)(b));
+        });
+        var restTop = (0, scrui_tree_flow_1.animationRestTop)(tree, group.anchor);
+        var baseTop = restTop !== null ? restTop : anchorTop;
+        var gap = group.alias ? group.alias.rowGap : -12;
+        if (buttons.length >= 2) {
+            var first = buttons[0];
+            var second = buttons[1];
+            var r0 = (0, scrui_tree_flow_1.animationRestTop)(tree, first);
+            var r1 = (0, scrui_tree_flow_1.animationRestTop)(tree, second);
+            var t0 = r0 !== null ? r0 : (0, scrui_tree_flow_1.nodeTop)(first);
+            var t1 = r1 !== null ? r1 : (0, scrui_tree_flow_1.nodeTop)(second);
+            var detected = Math.round((t1 - (t0 + (0, scrui_tree_flow_1.nodeHeight)(first))) * 10) / 10;
+            if (detected >= -24 && detected <= 48) {
+                gap = detected;
+            }
+        }
+        var cursor = baseTop + anchorHeight + gap;
+        for (var p = 0; p < ordered.length; p += 1) {
+            var patch = ordered[p];
+            var node = patch.node || {};
+            record.patchIds.push(patch.patchId);
+            if (!(0, scrui_target_1.isInsertOp)(patch.op || (group.alias ? group.alias.defaultOp : "append"))) {
+                continue;
+            }
+            var def = buildDefinition(host, tree, patch, group.anchor, group.alias, anchorWidth, anchorHeight, group.key);
+            if (!def) {
+                continue;
+            }
+            var width = (0, scrui_tree_flow_1.numeric)(def.width) !== null ? Number(def.width) : anchorWidth;
+            var height = (0, scrui_tree_flow_1.numeric)(def.height) !== null ? Number(def.height) : anchorHeight;
+            def.left = anchorLeft;
+            def.top = Math.round(cursor * 10) / 10;
+            def.width = width;
+            def.height = height;
+            if (!def.userData || typeof def.userData !== "object") {
+                def.userData = {};
+            }
+            def.userData.simoderHubInjected = true;
+            parent.children.push(def);
+            record.inserted.push({ instanceId: Number(def.instanceID), patchId: patch.patchId, top: Number(def.top), width: width, height: height });
+            cursor += height + gap;
+        }
+        if (record.inserted.length === 0) {
+            return null;
+        }
+        var baseHeight = (0, scrui_tree_flow_1.numeric)(parent.height) !== null ? Number(parent.height) : 0;
+        var lastInserted = record.inserted[record.inserted.length - 1];
+        var maxBottom = lastInserted ? lastInserted.top + lastInserted.height : cursor;
+        var grownHeight = Math.max(baseHeight, Math.ceil(maxBottom));
+        var deltaH = grownHeight - baseHeight;
+        if (deltaH > 0) {
+            parent.height = grownHeight;
+            var existing = parent.userData && typeof parent.userData === "object" ? parent.userData : {};
+            existing.simoderHeightShift = { baseHeight: baseHeight, delta: deltaH };
+            existing.simoderGroupKey = group.key;
+            parent.userData = existing;
+            record.background = { instanceId: (0, scrui_tree_flow_1.numeric)(parent.instanceID), baseHeight: baseHeight, delta: deltaH };
+            var parentKids = Array.isArray(parent.children) ? parent.children : [];
+            for (var k = 0; k < parentKids.length; k += 1) {
+                var bg = parentKids[k];
+                if (bg && bg.type === "cWindow" && (0, scrui_tree_flow_1.nodeTop)(bg) < 150 && (0, scrui_tree_flow_1.numeric)(bg.height) !== null && Number(bg.height) > 40) {
+                    bg.height = Math.round((Number(bg.height) + deltaH) * 10) / 10;
+                }
+            }
+        }
+        return record;
+    }
+    // --- Generic / ESC panel: insert after the anchor and reflow the surrounding controls. ---
+    var anchorIndex = parent.children.indexOf(group.anchor);
+    if (anchorIndex === -1) {
+        return null;
+    }
+    var boxes = [];
+    for (var i = 0; i < parent.children.length; i += 1) {
+        var node = parent.children[i];
+        if ((0, scrui_tree_flow_1.isVisibleTreeNode)(node)) {
+            boxes.push({ top: (0, scrui_tree_flow_1.nodeTop)(node), height: (0, scrui_tree_flow_1.nodeHeight)(node) });
+        }
+    }
+    var rowGap = (0, scrui_target_1.detectRowGap)(boxes, rowGapFallback);
+    record.rowGap = rowGap;
+    var downstream = [];
+    for (var i = 0; i < parent.children.length; i += 1) {
+        var node = parent.children[i];
+        if (node !== group.anchor && (0, scrui_tree_flow_1.isVisibleTreeNode)(node) && (0, scrui_tree_flow_1.nodeTop)(node) > anchorTop + 1) {
+            downstream.push(node);
+        }
+    }
+    var cursorTop = anchorTop + anchorHeight + rowGap;
+    var cumulativeShift = 0;
+    var removed = false;
+    var modified = false;
+    var replaced = false;
+    for (var p = 0; p < ordered.length; p += 1) {
+        var patch = ordered[p];
+        var node = patch.node || {};
+        record.patchIds.push(patch.patchId);
+        if (patch.op === "modify_props") {
+            modified = true;
+            if (typeof node.visible === "boolean") {
+                group.anchor.visibility = node.visible;
+            }
+            if (typeof node.disabled === "boolean") {
+                group.anchor.enabled = !node.disabled;
+            }
+            if (typeof node.width === "number" && node.width > 0) {
+                group.anchor.width = node.width;
+            }
+            if (typeof node.height === "number" && node.height > 0) {
+                group.anchor.height = node.height;
+            }
+            if (typeof node.label === "string" || typeof node.text === "string") {
+                var text = String(typeof node.label === "string" ? node.label : node.text);
+                var children = Array.isArray(group.anchor.children) ? group.anchor.children : [];
+                for (var c = 0; c < children.length; c += 1) {
+                    if (children[c] && children[c].type === "cText") {
+                        delete children[c].localeString;
+                        children[c].text = text;
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if (patch.op === "remove") {
+            var index = parent.children.indexOf(group.anchor);
+            if (index !== -1) {
+                parent.children.splice(index, 1);
+                removed = true;
+                cumulativeShift -= anchorHeight + rowGap;
+            }
+            break;
+        }
+        if (patch.op === "replace") {
+            var def_1 = buildDefinition(host, tree, patch, group.anchor, group.alias, anchorWidth, anchorHeight, group.key);
+            if (!def_1) {
+                continue;
+            }
+            def_1.left = anchorLeft;
+            def_1.top = anchorTop;
+            parent.children[anchorIndex] = def_1;
+            group.anchor = def_1;
+            replaced = true;
+            cumulativeShift += (0, scrui_tree_flow_1.nodeHeight)(def_1) - anchorHeight;
+            continue;
+        }
+        if (!(0, scrui_target_1.isInsertOp)(patch.op)) {
+            continue;
+        }
+        var def = buildDefinition(host, tree, patch, group.anchor, group.alias, anchorWidth, anchorHeight, group.key);
+        if (!def) {
+            continue;
+        }
+        var width = (0, scrui_tree_flow_1.numeric)(def.width) !== null ? Number(def.width) : anchorWidth;
+        var height = (0, scrui_tree_flow_1.numeric)(def.height) !== null ? Number(def.height) : anchorHeight;
+        def.left = anchorLeft;
+        def.top = Math.round(cursorTop * 10) / 10;
+        def.width = width;
+        def.height = height;
+        parent.children.splice(anchorIndex + 1 + record.inserted.length, 0, def);
+        record.inserted.push({ instanceId: Number(def.instanceID), patchId: patch.patchId, top: Number(def.top), width: width, height: height });
+        cursorTop += height + rowGap;
+        cumulativeShift += height + rowGap;
+    }
+    if (!removed && !modified && !replaced && record.inserted.length === 0 && cumulativeShift === 0) {
+        return null;
+    }
+    if (cumulativeShift !== 0) {
+        for (var i = 0; i < downstream.length; i += 1) {
+            var sibling = downstream[i];
+            var baseTop = (0, scrui_tree_flow_1.nodeTop)(sibling);
+            sibling.top = Math.round((baseTop + cumulativeShift) * 10) / 10;
+            (0, scrui_tree_flow_1.recordNodeShift)(sibling, baseTop, cumulativeShift, group.key);
+            record.shifted.push({ instanceId: Number(sibling.instanceID), baseTop: baseTop, delta: cumulativeShift });
+        }
+        var fill = (0, scrui_tree_flow_1.findFillPanelAncestor)(tree, parent);
+        if (fill && (0, scrui_tree_flow_1.numeric)(fill.height) !== null && cumulativeShift > 0) {
+            var baseHeight = Number(fill.height);
+            var panelShift = (0, scrui_tree_flow_1.shiftPanelLower)(tree, fill, parent, cumulativeShift, record, group.key);
+            var effective = Math.max(cumulativeShift, panelShift);
+            fill.height = Math.round((baseHeight + effective) * 10) / 10;
+            var existing = fill.userData && typeof fill.userData === "object" ? fill.userData : {};
+            existing.simoderHeightShift = { baseHeight: baseHeight, delta: effective };
+            existing.simoderGroupKey = group.key;
+            fill.userData = existing;
+            record.background = { instanceId: (0, scrui_tree_flow_1.numeric)(fill.instanceID), baseHeight: baseHeight, delta: effective };
+        }
+        else if (group.alias && group.alias.containerControlId && (0, scrui_tree_flow_1.numeric)(parent.height) !== null && cumulativeShift > 0) {
+            var baseHeight = Number(parent.height);
+            parent.height = Math.round((baseHeight + cumulativeShift) * 10) / 10;
+            var existing = parent.userData && typeof parent.userData === "object" ? parent.userData : {};
+            existing.simoderHeightShift = { baseHeight: baseHeight, delta: cumulativeShift };
+            existing.simoderGroupKey = group.key;
+            parent.userData = existing;
+            record.background = { instanceId: (0, scrui_tree_flow_1.numeric)(parent.instanceID), baseHeight: baseHeight, delta: cumulativeShift };
+        }
+    }
+    return record;
+}
+/** @summary Transform one cloned raw layout tree so matching patches are instantiated natively. */
+function applyPatchesToLayoutTree(host, tree, layoutPath, patches) {
+    var result = { groups: [], signature: signatureOf(patches) };
+    if (!tree || typeof tree !== "object" || patches.length === 0) {
+        return result;
+    }
+    var collected = collectGroups(tree, layoutPath, patches);
+    for (var g = 0; g < collected.length; g += 1) {
+        var record = applyGroup(host, tree, collected[g]);
+        if (record) {
+            result.groups.push(record);
+        }
+    }
+    var topShifts = [];
+    var heightShifts = [];
+    for (var g = 0; g < result.groups.length; g += 1) {
+        var group = result.groups[g];
+        for (var s = 0; s < group.shifted.length; s += 1) {
+            var entry = group.shifted[s];
+            var found = false;
+            for (var t = 0; t < topShifts.length; t += 1) {
+                if (topShifts[t].instanceId === entry.instanceId) {
+                    topShifts[t].delta += entry.delta;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                topShifts.push({ instanceId: entry.instanceId, delta: entry.delta });
+            }
+        }
+        if (group.background && group.background.instanceId !== null) {
+            heightShifts.push({ instanceId: group.background.instanceId, delta: group.background.delta });
+        }
+    }
+    (0, scrui_tree_flow_1.patchEmbeddedKeyframes)(tree, topShifts, heightShifts);
+    return result;
 }
   },
   "./reconciler/scrui-tree": function(exports, module, require) {
@@ -7284,6 +11454,7 @@ function renderDeclarativeNode(host, doc, patchId, node, pushEvent) {
         });
     }
     else if (kind === "button" || kind === "toolbar_button") {
+        skipDefaultChildren = true;
         el = (0, scrui_layout_1.renderGameLayoutNode)(host, doc, patchId, {
             value: resolveButtonSource(node),
             tone: "native",
@@ -7298,6 +11469,11 @@ function renderDeclarativeNode(host, doc, patchId, node, pushEvent) {
             anchor: node.anchor,
             copyText: node.text,
             className: node.className,
+            style: node.style,
+            children: node.children,
+            __nativeRenderChild: function (childNode) {
+                return renderDeclarativeNode(host, doc, patchId, childNode, pushEvent);
+            },
         }, pushEvent);
     }
     else if (kind === "toggle" || kind === "checkbox") {
@@ -7381,6 +11557,7 @@ function renderDeclarativeNode(host, doc, patchId, node, pushEvent) {
         });
     }
     else if (kind === "game_layout") {
+        skipDefaultChildren = true;
         el = (0, scrui_layout_1.renderGameLayoutNode)(host, doc, patchId, {
             value: node.value,
             tone: node.tone,
@@ -7395,6 +11572,11 @@ function renderDeclarativeNode(host, doc, patchId, node, pushEvent) {
             anchor: node.anchor,
             copyText: node.text,
             className: node.className,
+            style: node.style,
+            children: node.children,
+            __nativeRenderChild: function (childNode) {
+                return renderDeclarativeNode(host, doc, patchId, childNode, pushEvent);
+            },
         }, pushEvent);
     }
     else if (kind === "notification_indicator") {
@@ -7669,6 +11851,9 @@ function renderDeclarativeNode(host, doc, patchId, node, pushEvent) {
     if (node && node.style) {
         applySafeStyle(el, node.style);
     }
+    el.__simoderStyleOverrides = (node && node.style && typeof node.style === "object") ? node.style : null;
+    el.__simoderExplicitWidth = (node && typeof node.width === "number" && node.width > 0) ? node.width : null;
+    el.__simoderExplicitHeight = (node && typeof node.height === "number" && node.height > 0) ? node.height : null;
     var kids = (!skipDefaultChildren && node && node.children) || [];
     for (var i = 0; i < kids.length; i += 1) {
         var kNode = kids[i];
@@ -7941,6 +12126,297 @@ Object.defineProperty(exports, "attachNativeButtonBehavior", { enumerable: true,
 Object.defineProperty(exports, "createNativeIconButton", { enumerable: true, get: function () { return icon_button_1.createNativeIconButton; } });
 Object.defineProperty(exports, "createNativeCloseButton", { enumerable: true, get: function () { return icon_button_1.createNativeCloseButton; } });
   },
+  "./scrui-utils": function(exports, module, require) {
+"use strict";
+/**
+ * Shared `scrui` control-tree predicates and reversible geometry helpers used by the
+ * universal patch framework and by phase/launcher anchors.
+ *
+ * All helpers tolerate partial game objects (missing methods/fields) because they are used
+ * against both the live `scrui` runtime and node-based test doubles.
+ */
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.getScrui = getScrui;
+exports.isSimoderNode = isSimoderNode;
+exports.isCtrlVisible = isCtrlVisible;
+exports.containsCtrl = containsCtrl;
+exports.isSimoderCtrl = isSimoderCtrl;
+exports.getCtrlStyleNames = getCtrlStyleNames;
+exports.isHeaderCtrl = isHeaderCtrl;
+exports.findChildById = findChildById;
+exports.trackAdjusted = trackAdjusted;
+exports.setCtrlTop = setCtrlTop;
+exports.setCtrlHeight = setCtrlHeight;
+exports.readTrackedBaseTop = readTrackedBaseTop;
+exports.readTrackedBaseHeight = readTrackedBaseHeight;
+exports.applyShiftedTop = applyShiftedTop;
+exports.applyShiftedHeight = applyShiftedHeight;
+/** @summary Return the live `window.scrui` runtime or `null` when unavailable. */
+function getScrui() {
+    return typeof window !== "undefined" ? window.scrui : null;
+}
+/** @summary Report whether a DOM node belongs to a Simoder-managed slot or patch. */
+function isSimoderNode(el) {
+    var cur = el;
+    while (cur && cur.getAttribute) {
+        if (cur.getAttribute("data-simoder-slot") ||
+            cur.getAttribute("data-simoder-patch") ||
+            (cur.id && cur.id.indexOf("simoder-") === 0)) {
+            return true;
+        }
+        cur = cur.parentNode;
+    }
+    return false;
+}
+/** @summary Report whether a control and all of its ancestors are visible. */
+function isCtrlVisible(ctrl) {
+    if (!ctrl) {
+        return false;
+    }
+    if (typeof ctrl.GetAbsoluteVisibility === "function") {
+        return !!ctrl.GetAbsoluteVisibility();
+    }
+    return ctrl.mIsVisible !== false;
+}
+/** @summary Report whether `root` is `target` or contains it in the control tree. */
+function containsCtrl(root, target) {
+    if (!root || !target) {
+        return false;
+    }
+    if (typeof root.ContainsControl === "function") {
+        return !!root.ContainsControl(target);
+    }
+    var cur = target;
+    while (cur) {
+        if (cur === root) {
+            return true;
+        }
+        cur = cur.mParentControl;
+    }
+    return false;
+}
+/** @summary Report whether a control was created by the Simoder patch framework. */
+function isSimoderCtrl(ctrl) {
+    var el = ctrl && ctrl.mRootElement;
+    return !!(el && typeof el.getAttribute === "function" && (el.getAttribute("data-simoder-patch") || (ctrl.mUserData && ctrl.mUserData.simoderPatchId)));
+}
+/** @summary Join the game style names of a control for class-style matching. */
+function getCtrlStyleNames(ctrl) {
+    if (!ctrl) {
+        return "";
+    }
+    if (Array.isArray(ctrl.mStyleList)) {
+        return ctrl.mStyleList.join(" ");
+    }
+    return String(ctrl.mStyleName || "");
+}
+/** @summary Report whether a control uses the native header background style. */
+function isHeaderCtrl(ctrl) {
+    return getCtrlStyleNames(ctrl).indexOf("FE_Header_BG") !== -1;
+}
+/** @summary Depth-first search for a control by its native control ID. */
+function findChildById(root, id) {
+    if (!root) {
+        return null;
+    }
+    if (Number(root.mControlID) === id || Number(root.mID) === id) {
+        return root;
+    }
+    var children = Array.isArray(root.mChildren) ? root.mChildren : [];
+    for (var i = 0; i < children.length; i += 1) {
+        var found = findChildById(children[i], id);
+        if (found) {
+            return found;
+        }
+    }
+    return null;
+}
+function getAdjustedList(host) {
+    var target = host || (typeof window !== "undefined" ? window.__simoderUiHost : null);
+    if (target) {
+        if (!Array.isArray(target.__simoderContainerAdjusted)) {
+            target.__simoderContainerAdjusted = [];
+        }
+        return target.__simoderContainerAdjusted;
+    }
+    return [];
+}
+/** @summary Track a control whose geometry was shifted so it can be restored later. */
+function trackAdjusted(host, ctrl) {
+    if (!ctrl) {
+        return;
+    }
+    var list = getAdjustedList(host);
+    if (list.indexOf(ctrl) !== -1) {
+        return;
+    }
+    list.push(ctrl);
+}
+/** @summary Move a control to a top offset while preserving its other geometry. */
+function setCtrlTop(ctrl, targetTop) {
+    if (!ctrl) {
+        return;
+    }
+    var curTop = Number(ctrl.mTop || 0);
+    if (Math.abs(curTop - targetTop) <= 0.5) {
+        return;
+    }
+    if (typeof ctrl.SetPosition === "function") {
+        ctrl.SetPosition(ctrl.mLeft, targetTop, ctrl.mWidth, ctrl.mHeight);
+    }
+    else if (typeof ctrl.SetTop === "function") {
+        ctrl.SetTop(targetTop);
+    }
+}
+/** @summary Resize a control height when the runtime supports it. */
+function setCtrlHeight(ctrl, targetHeight) {
+    if (!ctrl || typeof ctrl.SetHeight !== "function" || typeof ctrl.mHeight !== "number") {
+        return;
+    }
+    if (Math.abs(ctrl.mHeight - targetHeight) <= 0.5) {
+        return;
+    }
+    ctrl.SetHeight(targetHeight);
+}
+/** @summary Read the un-shifted top of a control, honouring a rest value from animations. */
+function readTrackedBaseTop(ctrl, authoritativeTop) {
+    if (authoritativeTop !== null && authoritativeTop !== undefined && isFinite(authoritativeTop)) {
+        if (ctrl) {
+            delete ctrl.__simoderOrigTop;
+        }
+        return authoritativeTop;
+    }
+    var cur = Number(ctrl.mTop || 0);
+    if (typeof ctrl.__simoderAppliedTopShift === "number" && typeof ctrl.__simoderLastSetTop === "number") {
+        if (Math.abs(cur - ctrl.__simoderLastSetTop) <= 1) {
+            return cur - ctrl.__simoderAppliedTopShift;
+        }
+        return cur;
+    }
+    if (typeof ctrl.__simoderOrigTop === "number") {
+        var legacyBase = ctrl.__simoderOrigTop;
+        delete ctrl.__simoderOrigTop;
+        return legacyBase;
+    }
+    return cur;
+}
+/** @summary Read the un-shifted height of a control, honouring a rest value from animations. */
+function readTrackedBaseHeight(ctrl, authoritativeHeight) {
+    if (authoritativeHeight !== null && authoritativeHeight !== undefined && isFinite(authoritativeHeight)) {
+        if (ctrl) {
+            delete ctrl.__simoderOrigHeight;
+        }
+        return authoritativeHeight;
+    }
+    var cur = Number(ctrl.mHeight || 0);
+    if (typeof ctrl.__simoderAppliedHeightShift === "number" && typeof ctrl.__simoderLastSetHeight === "number") {
+        if (Math.abs(cur - ctrl.__simoderLastSetHeight) <= 1) {
+            return cur - ctrl.__simoderAppliedHeightShift;
+        }
+        return cur;
+    }
+    if (typeof ctrl.__simoderOrigHeight === "number") {
+        var legacyBase = ctrl.__simoderOrigHeight;
+        delete ctrl.__simoderOrigHeight;
+        return legacyBase;
+    }
+    return cur;
+}
+/** @summary Apply and remember a reversible top shift to one control. */
+function applyShiftedTop(host, ctrl, baseTop, shiftDelta) {
+    var targetTop = Math.round((baseTop + shiftDelta) * 10) / 10;
+    setCtrlTop(ctrl, targetTop);
+    ctrl.__simoderBaseTop = baseTop;
+    ctrl.__simoderAppliedTopShift = shiftDelta;
+    ctrl.__simoderLastSetTop = Number(ctrl.mTop !== undefined ? ctrl.mTop : targetTop);
+    trackAdjusted(host, ctrl);
+}
+/** @summary Apply and remember a reversible height change to one control. */
+function applyShiftedHeight(host, ctrl, baseHeight, heightDelta) {
+    var targetHeight = Math.round(baseHeight + heightDelta);
+    setCtrlHeight(ctrl, targetHeight);
+    ctrl.__simoderBaseHeight = baseHeight;
+    ctrl.__simoderAppliedHeightShift = heightDelta;
+    ctrl.__simoderLastSetHeight = Number(ctrl.mHeight !== undefined ? ctrl.mHeight : targetHeight);
+    trackAdjusted(host, ctrl);
+}
+  },
+  "./ui-actions": function(exports, module, require) {
+"use strict";
+/**
+ * Mod-requested UI actions from the host sync packet.
+ *
+ * Host carries only an owner-bound, generic map `uiActions: { [actionId]: true }`; the semantics
+ * of each action id are owned here (Base UI). The closed id set currently contains
+ * `"intro.skip"`. Unknown ids are ignored. The legacy `skipIntro` boolean is accepted as an
+ * alias for `"intro.skip"` during the transition.
+ */
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.UI_ACTION_INTRO_SKIP = void 0;
+exports.requestsIntroSkip = requestsIntroSkip;
+exports.applyUiActions = applyUiActions;
+/** Generic mod-requested UI action id that skips the startup intro movie. */
+exports.UI_ACTION_INTRO_SKIP = "intro.skip";
+/** Whether the packet requests skipping the startup intro movie. */
+function requestsIntroSkip(packet) {
+    if (!packet || typeof packet !== "object") {
+        return false;
+    }
+    var actions = packet.uiActions && typeof packet.uiActions === "object" ? packet.uiActions : null;
+    if (actions && actions[exports.UI_ACTION_INTRO_SKIP] === true) {
+        return true;
+    }
+    return packet.skipIntro === true;
+}
+/**
+ * Apply the requested intro-skip behavior in the game page. Returns `true` when the request was
+ * present and the game globals were reachable; all game behavior stays in this Base module.
+ */
+function applyUiActions(host, packet) {
+    if (!requestsIntroSkip(packet)) {
+        return false;
+    }
+    var w = window;
+    var sim = w.simcity || null;
+    if (!sim) {
+        return false;
+    }
+    if (sim.cLauncher3D) {
+        sim.cLauncher3D.mSkipIntroMovie = true;
+    }
+    if (sim.gSessionManager && typeof sim.gSessionManager.SetSkipMovie === "function") {
+        sim.gSessionManager.SetSkipMovie(true);
+    }
+    if (!host.skipIntroPatched && sim.cCurtainUIHandler && sim.cCurtainUIHandler.prototype) {
+        host.skipIntroPatched = true;
+        var curtainProto = sim.cCurtainUIHandler.prototype;
+        curtainProto.Show = function () {
+            if (sim.cLauncher3D) {
+                sim.cLauncher3D.mSkipIntroMovie = true;
+            }
+            if (sim.gSessionManager && typeof sim.gSessionManager.SetSkipMovie === "function") {
+                sim.gSessionManager.SetSkipMovie(true);
+            }
+            if (typeof this.OnIntroMovieStop === "function") {
+                this.OnIntroMovieStop();
+            }
+        };
+        curtainProto.PlayIntroMovie = function () {
+            this.mMoviePlaying = false;
+            if (typeof this.DestroyListeners === "function") {
+                this.DestroyListeners();
+            }
+            if (typeof this.OnIntroMovieStop === "function") {
+                this.OnIntroMovieStop();
+            }
+        };
+    }
+    if (sim.gCurtainUIHandler && sim.gCurtainUIHandler.mMoviePlaying && typeof sim.gCurtainUIHandler.StopIntroMovie === "function") {
+        sim.gCurtainUIHandler.StopIntroMovie();
+    }
+    return true;
+}
+  },
   "./utils/cva": function(exports, module, require) {
 "use strict";
 /**
@@ -8171,7 +12647,7 @@ function attachLiveSliderBehavior(cfg) {
     };
 }
   },
-  "./styles.css": function(exports, module) { module.exports = { __esModule: true, default: "/* Clean-room Simoder layout & slot geometry primitives (visuals come exclusively from SimCity CSS & scrui) */ [data-simoder-slot],[data-simoder-slot] *,[data-simoder-slot] *:focus,[data-simoder-slot] *:active,.simoder-modal-slot,.simoder-modal-slot *,.simoder-modal-slot *:focus,.simoder-modal-slot *:active,.simoder-region-tile-btn,.simoder-region-tile-btn:focus,.simoder-region-tile-btn:active,.simoder-close-btn,.simoder-close-btn:focus,.simoder-icon-btn,.simoder-icon-btn:focus{outline:none !important;outline-width:0 !important;-webkit-tap-highlight-color:rgba(0,0,0,0);} .simoder-slot-launcher{position:fixed;left:305px;bottom:8px;z-index:10;font-family:EAAGSimCityStdBk,Arial,Helvetica,sans-serif;} .simoder-slot-launcher>*{pointer-events:auto;display:inline-block;margin:0 4px;} .simoder-slot-hub{position:fixed;left:44px;bottom:84px;z-index:99980;font-family:EAAGSimCityStdBk,Arial,Helvetica,sans-serif;display:none;} .simoder-slot-region{position:fixed;z-index:99982;font-family:EAAGSimCityStdBk,Arial,Helvetica,sans-serif;display:none;} .simoder-region-tile-btn{position:absolute;right:6px;bottom:6px;z-index:25;padding:3px 9px;font-family:EAAGSimCityStdBk,Arial,Helvetica,sans-serif;font-size:11px;font-weight:bold;text-transform:uppercase;letter-spacing:0.3px;border:1px solid #95a0ac;cursor:inherit;outline:none;} .simoder-slot-ingame{position:fixed;z-index:99980;font-family:EAAGSimCityStdBk,Arial,Helvetica,sans-serif;display:none;} .simoder-slot-hud-top{position:fixed;top:10px;left:50%;margin-left:-240px;width:480px;z-index:15000;pointer-events:none;text-align:center;} .simoder-slot-hud-top>*{pointer-events:auto;display:inline-block;margin:0 4px;} .simoder-slot-hud-dock{position:fixed;left:16px;top:120px;z-index:15000;pointer-events:auto;} .simoder-slot-hud-windows{position:fixed;left:0;top:0;width:0;height:0;z-index:18000;pointer-events:none;} .simoder-modal-slot{position:fixed;top:0;left:0;right:0;bottom:0;z-index:99990;background:rgba(18,22,26,0.68);font-family:EAAGSimCityStdBk,Arial,Helvetica,sans-serif;overflow:hidden;} .simoder-modal{position:fixed;top:28px;left:50%;width:620px;margin-left:-310px;overflow:hidden;box-sizing:border-box;font-family:EAAGSimCityStdBk,Arial,Helvetica,sans-serif;} .simoder-window{position:fixed;min-width:260px;min-height:140px;overflow:hidden;box-sizing:border-box;font-family:EAAGSimCityStdBk,Arial,Helvetica,sans-serif;pointer-events:auto;} .simoder-window-header{position:relative;height:32px;line-height:32px;padding:0 58px 0 12px;cursor:default;-webkit-user-select:none;user-select:none;} .simoder-window-body{padding:10px 12px;overflow-y:auto;box-sizing:border-box;} .simoder-modal-header{position:relative;height:40px;line-height:40px;padding:0 44px;box-sizing:border-box;} .simoder-modal-title{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;-webkit-user-select:none;user-select:none;cursor:default;} .simoder-modal-title-selectable{-webkit-user-select:text;user-select:text;cursor:text;} .simoder-close-btn,.simoder-icon-btn{position:absolute;top:8px;right:8px;left:auto;bottom:auto;width:22px;height:22px;margin:0;padding:0;display:block;z-index:10;cursor:inherit;pointer-events:auto;outline:none;-webkit-user-select:none;box-sizing:border-box;} .simoder-modal-header>.simoder-close-btn{top:9px;right:10px;} .simoder-modal-header>.simoder-minimize-btn{top:9px;right:36px;} .simoder-window-header>.simoder-close-btn{top:5px;right:6px;} .simoder-window-header>.simoder-minimize-btn{top:5px;right:32px;} .simoder-close-btn-inline{position:relative;top:auto;right:auto;display:inline-block;vertical-align:middle;} .simoder-close-btn-disabled{opacity:0.6;} .simoder-icon-btn-round{-webkit-border-radius:9999px;border-radius:9999px;} .simoder-icon-btn-square{-webkit-border-radius:4px;border-radius:4px;} .simoder-icon-btn-sm{width:18px;height:18px;line-height:16px;font-size:12px;} .simoder-icon-btn-md{width:22px;height:22px;line-height:20px;font-size:15px;} .simoder-icon-btn-lg{width:28px;height:28px;line-height:26px;font-size:18px;} .simoder-icon-btn-img{display:block;width:100%;height:100%;pointer-events:none;} .simoder-window-controls{position:absolute;top:5px;right:6px;display:inline-block;vertical-align:middle;white-space:nowrap;} .simoder-window-controls>.simoder-icon-btn{position:relative;top:auto;right:auto;display:inline-block;vertical-align:middle;margin-left:4px;} .simoder-window-controls-inline{position:relative;top:auto;right:auto;} .simoder-has-close-btn{position:relative;padding-right:34px;} .simoder-close-btn-glyph,.simoder-icon-btn-glyph{display:block;line-height:inherit;text-align:center;pointer-events:none;} .simoder-modal-body{position:absolute;top:40px;left:0;right:0;bottom:46px;padding:10px 14px;overflow-y:auto;box-sizing:border-box;} .simoder-modal-body-nofooter{bottom:0;} .simoder-modal-footer{position:absolute;left:0;right:0;bottom:0;height:46px;padding:9px 14px;text-align:right;box-sizing:border-box;} .simoder-modal-footer .simoder-row{margin:0;} .simoder-modal-footer .simoder-row>*{margin-right:0;margin-left:8px;} .simoder-panel{position:static;padding:8px 10px;margin:6px 0;-webkit-user-select:none;user-select:none;cursor:default;} .simoder-panel-scroll{max-height:260px;overflow-y:auto;padding:6px;margin:6px 0 0 0;box-sizing:border-box;-webkit-user-select:none;user-select:none;cursor:default;} .simoder-panel-scroll>.simoder-panel:first-child{margin-top:0;} .simoder-panel-scroll>.simoder-panel:last-child{margin-bottom:0;} .simoder-panel-danger{border-left:4px solid #c93d32;-webkit-user-select:none;user-select:none;cursor:default;} .simoder-row{margin:5px 0;} .simoder-row>*{display:inline-block;vertical-align:middle;margin-right:8px;} .simoder-row>.simoder-close-btn{display:block;margin-right:0;} .simoder-row>.simoder-close-btn-inline{display:inline-block;margin-right:6px;} .simoder-badge{position:relative;z-index:2;background:#d94235;color:#ffffff;-webkit-border-radius:9px;border-radius:9px;padding:1px 6px;margin-left:6px;font-size:10px;font-weight:bold;vertical-align:middle;-webkit-user-select:none;user-select:none;cursor:default;} .simoder-notification-indicator{position:absolute;top:-4px;right:-4px;min-width:8px;height:8px;padding:0 3px;line-height:8px;margin-left:0;pointer-events:none;} .simoder-badge-ok{background:#2d9620;} .simoder-badge-muted{background:#667788;} .simoder-text{margin-bottom:4px;text-align:left;-webkit-user-select:none;user-select:none;cursor:default;} .simoder-text-muted{margin-bottom:4px;word-break:break-word;text-align:left;-webkit-user-select:none;user-select:none;cursor:default;} .simoder-text-title{margin-bottom:4px;text-align:left;-webkit-user-select:none;user-select:none;cursor:default;} .simoder-text-danger{color:#b91c1c;font-weight:bold;-webkit-user-select:none;user-select:none;cursor:default;} .simoder-text-code{font-family:\"Lucida Typewriter Std\",Consolas,monospace;font-size:12px;line-height:17px;white-space:pre-wrap;word-break:break-word;padding:8px 10px;-webkit-user-select:text;user-select:text;cursor:text;} .simoder-text-selectable{-webkit-user-select:text;user-select:text;cursor:text;} .simoder-divider{width:100%;height:2px;margin:6px 0;} .simoder-field{margin:6px 0;} .simoder-field-label{margin-bottom:3px;text-align:left;} .simoder-native-input{width:100%;height:100%;margin:0;padding:0 8px;border:0;outline:none;box-sizing:border-box;-webkit-user-select:text !important;user-select:text !important;pointer-events:auto !important;} .simoder-tab-bar{margin-bottom:8px;} .simoder-mods-tabs .simoder-tab-bar{padding:3px 0;} .simoder-pagination-dots{text-align:center;margin:6px 0;} .simoder-dot-btn{display:inline-block;width:10px;height:10px;padding:0;margin:0 4px;border:1px solid #8a96a3;-webkit-border-radius:9999px;border-radius:9999px;background:#d0d7de;cursor:inherit;outline:none;} .simoder-dot-btn-active{width:12px;height:12px;background:#20a4ea;border-color:#0d80c4;} .simoder-hud-dock{padding:6px;} .simoder-app-window-slot{position:relative;width:100%;height:100%;font-family:EAAGSimCityStdBk,Arial,Helvetica,sans-serif;overflow:hidden;box-sizing:border-box;border:1px solid #5a6672;-webkit-box-shadow:inset 0 0 0 1px rgba(255,255,255,0.65);box-shadow:inset 0 0 0 1px rgba(255,255,255,0.65);-webkit-border-radius:0;border-radius:0;background:#eaeef2;} .simoder-sharp-surface,.simoder-sharp-header{-webkit-border-radius:0 !important;border-radius:0 !important;} .simoder-launcher-shell{position:relative;width:100%;height:100%;overflow:hidden;box-sizing:border-box;-webkit-border-radius:0;border-radius:0;} .simoder-launcher-shell-body{position:absolute;top:34px;left:0;right:0;bottom:0;overflow:hidden;box-sizing:border-box;} .simoder-custom-appbar{position:relative;width:100%;z-index:20;box-sizing:border-box;border-bottom:1px solid #9aa6b2;-webkit-user-select:none;user-select:none;} .simoder-custom-appbar-top{position:relative;height:33px;line-height:33px;padding:0 150px 0 12px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;cursor:default;} .simoder-custom-appbar-title{display:inline-block;vertical-align:middle;font-weight:bold;} .simoder-custom-appbar-toolbar{padding:6px 10px;border-top:1px solid rgba(140,153,166,0.45);background:rgba(240,244,247,0.85);} .simoder-custom-appbar-toolbar .simoder-row{margin:0;} .simoder-window-controls-tray{position:absolute;top:0;right:0;z-index:25;} .simoder-custom-btn,.simoder-custom-round-btn{-webkit-user-select:none;user-select:none;} .simoder-custom-btn-disabled,.simoder-custom-round-btn.simoder-close-btn-disabled{opacity:0.65;} .simoder-custom-combobox-sep-dark{background:rgba(128,128,128,0.45);} .simoder-custom-combobox-sep-light{background:rgba(255,255,255,0.75);} .simoder-combobox-portal{border:1px solid #5a6672;-webkit-box-shadow:0 4px 12px rgba(0,0,0,0.35);box-shadow:0 4px 12px rgba(0,0,0,0.35);background:#f2f5f8;} .simoder-combobox-option{padding:5px 10px;font-family:EAAGSimCityStdBk,Arial,Helvetica,sans-serif;font-size:12px;color:#265e94;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-bottom:1px solid rgba(160,172,184,0.28);} .simoder-combobox-option-active{background:#dce9f5;color:#143e66;} .simoder-combobox-option-selected{font-weight:bold;background:#1ebcff;color:#ffffff;} .simoder-custom-slider-track{border:1px solid rgba(90,102,114,0.65);background:#bfc8d2;} .simoder-custom-slider-fill{background:#1ebcff;} .simoder-custom-progress-track{border:1px solid rgba(90,102,114,0.55);} .simoder-treetable{position:relative;width:100%;box-sizing:border-box;border:1px solid #8c99a6;background:#eef2f5;-webkit-border-radius:0;border-radius:0;outline:none;} .simoder-treetable-body{overflow-y:auto;overflow-x:hidden;max-height:360px;} .simoder-treetable-grid{width:100%;table-layout:fixed;border-collapse:collapse;border-spacing:0;} .simoder-treetable-thead th{position:sticky;top:0;z-index:3;background:#e3e8ee;border-bottom:1px solid #8c99a6;} .simoder-treetable-th{padding:5px 8px;font-size:11px;font-weight:bold;text-align:left;color:#265e94;border-right:1px solid rgba(140,153,166,0.45);overflow:hidden;white-space:nowrap;text-overflow:ellipsis;box-sizing:border-box;} .simoder-treetable-th:last-child{border-right:none;} .simoder-treetable-row{cursor:pointer;background:#f7f9fb;} .simoder-treetable-row:hover{background:#e4eff8;} .simoder-treetable-row-active{background:#1ebcff !important;color:#ffffff !important;} .simoder-treetable-row-active .simoder-treetable-label,.simoder-treetable-row-active .simoder-treetable-cell-text{color:#ffffff !important;} .simoder-treetable-row-disabled{opacity:0.55;cursor:default;} .simoder-treetable-cell{padding:4px 8px;font-size:12px;color:#2d4862;border-right:1px solid rgba(140,153,166,0.42);border-bottom:1px solid rgba(140,153,166,0.35);vertical-align:middle;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;box-sizing:border-box;} .simoder-treetable-cell:last-child{border-right:none;} .simoder-treetable-tree-line{position:relative;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;box-sizing:border-box;} .simoder-treetable-expander{display:inline-block;width:16px;height:16px;line-height:16px;text-align:center;vertical-align:middle;margin-right:3px;cursor:pointer;} .simoder-treetable-expander-empty{cursor:default;} .simoder-treetable-label,.simoder-treetable-cell-text{vertical-align:middle;} .simoder-treetable-badge{position:absolute;right:2px;top:50%;margin-top:-8px;margin-left:0;} .simoder-checkbox-row{position:relative;width:100%;max-width:100%;min-height:28px;padding:4px 34px 4px 0;box-sizing:border-box;border-bottom:1px solid rgba(140,153,166,0.35);} .simoder-checkbox-label{display:inline-block;max-width:100%;line-height:20px;vertical-align:middle;word-wrap:break-word;} .simoder-accordion{width:100%;box-sizing:border-box;border:1px solid #8c99a6;background:#f4f6f8;} .simoder-accordion-item{border-bottom:1px solid rgba(140,153,166,0.45);} .simoder-accordion-item:last-child{border-bottom:none;} .simoder-accordion-header{position:relative;height:26px;line-height:26px;padding:0 28px 0 10px;cursor:pointer;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;-webkit-user-select:none;user-select:none;box-sizing:border-box;} .simoder-accordion-header-disabled{opacity:0.55;cursor:default;} .simoder-accordion-title{vertical-align:middle;} .simoder-accordion-body{padding:8px 10px;border-top:1px solid rgba(140,153,166,0.35);box-sizing:border-box;} .simoder-split-view{position:relative;width:100%;height:100%;min-height:420px;box-sizing:border-box;overflow:hidden;} .simoder-split-drawer-wrap{position:absolute;top:0;left:0;bottom:0;width:304px;overflow:hidden;padding:8px;box-sizing:border-box;border-right:1px solid #9aa6b2;-webkit-border-radius:0;border-radius:0;} .simoder-split-content-wrap{position:absolute;top:0;right:0;bottom:0;left:304px;overflow-y:auto;overflow-x:hidden;padding:10px 14px;box-sizing:border-box;-webkit-border-radius:0;border-radius:0;} .simoder-nav-drawer{position:relative;height:100%;padding:6px;margin:0;box-sizing:border-box;} .simoder-nav-drawer>.simoder-field{margin:0;width:100%;box-sizing:border-box;} .simoder-nav-drawer>.simoder-treetable{position:absolute;top:44px;left:6px;right:6px;bottom:6px;width:auto;margin-top:0;} .simoder-nav-drawer .simoder-treetable-body{position:absolute;top:0;left:0;right:0;bottom:0;max-height:none;} .simoder-split-content{padding:6px;margin:0;box-sizing:border-box;max-width:100%;} .simoder-tree-folder{margin:2px 0;} .simoder-tree-children,.simoder-tree-sub-children{margin-top:1px;} .simoder-preview-stage{position:relative;padding:18px;margin:8px 0;min-height:130px;max-width:100%;overflow-x:auto;box-sizing:border-box;} .simoder-btn>.simoder-custom-notification,.simoder-custom-btn>.simoder-custom-notification,.simoder-custom-tab>.simoder-custom-notification{position:absolute !important;top:-5px;right:-5px;z-index:4;pointer-events:none;} .simoder-custom-tabs-bar{margin-bottom:8px;} .simoder-preview-stage-dark{background:#182028;color:#e8eef4;} .simoder-preview-stage-contrast{background:#cfd8e3;color:#1f2b37;} .simoder-game-layout{position:relative;overflow:hidden;box-sizing:border-box;margin:4px 0;} .simoder-scrui-el{position:absolute;box-sizing:border-box;} .simoder-scrui-text{position:relative;width:100%;height:100%;overflow:hidden;} .pinTopLeft,.pinTop,.pinTopRight,.pinRight,.pinBottomRight,.pinBottom,.pinBottomLeft,.pinLeft,.pinCenter{position:absolute;pointer-events:none;} @-webkit-keyframes simoderFadeIn{from{opacity:0;}to{opacity:1;}} @-webkit-keyframes simoderSlideUp{from{opacity:0;-webkit-transform:translateY(8px);}to{opacity:1;-webkit-transform:translateY(0);}} @-webkit-keyframes simoderSlideDown{from{opacity:0;-webkit-transform:translateY(-8px);}to{opacity:1;-webkit-transform:translateY(0);}} @-webkit-keyframes simoderScaleIn{from{opacity:0;-webkit-transform:scale(0.94);}to{opacity:1;-webkit-transform:scale(1);}} .simoder-anim-fade{-webkit-animation:simoderFadeIn 180ms ease-out;} .simoder-anim-slide-up{-webkit-animation:simoderSlideUp 220ms ease-out;} .simoder-anim-slide-down{-webkit-animation:simoderSlideDown 220ms ease-out;} .simoder-anim-scale{-webkit-animation:simoderScaleIn 180ms ease-out;} .block{display:block;}.inline-block{display:inline-block;}.hidden{display:none;} .text-left{text-align:left;}.text-center{text-align:center;}.text-right{text-align:right;} .font-bold{font-weight:bold;}.font-normal{font-weight:normal;}.uppercase{text-transform:uppercase;} .text-xs{font-size:11px;}.text-sm{font-size:12px;}.text-base{font-size:14px;} .truncate{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;} .w-full{width:100%;box-sizing:border-box;}.w-half{width:50%;box-sizing:border-box;} .rounded-none{-webkit-border-radius:0;border-radius:0;}.rounded-sm{-webkit-border-radius:2px;border-radius:2px;}.rounded-md{-webkit-border-radius:4px;border-radius:4px;}.rounded-full{-webkit-border-radius:999px;border-radius:999px;} .opacity-50{opacity:0.5;}.opacity-75{opacity:0.75;}.opacity-100{opacity:1;} .p-0{padding:0;}.p-1{padding:4px;}.p-2{padding:8px;}.p-3{padding:12px;}.p-4{padding:16px;} .px-0{padding-left:0;padding-right:0;}.px-1{padding-left:4px;padding-right:4px;}.px-2{padding-left:8px;padding-right:8px;}.px-3{padding-left:12px;padding-right:12px;}.px-4{padding-left:16px;padding-right:16px;} .py-0{padding-top:0;padding-bottom:0;}.py-1{padding-top:4px;padding-bottom:4px;}.py-2{padding-top:8px;padding-bottom:8px;}.py-3{padding-top:12px;padding-bottom:12px;}.py-4{padding-top:16px;padding-bottom:16px;} .m-0{margin:0;}.m-1{margin:4px;}.m-2{margin:8px;}.m-3{margin:12px;}.m-4{margin:16px;} .mt-0{margin-top:0;}.mt-1{margin-top:4px;}.mt-2{margin-top:8px;}.mt-3{margin-top:12px;}.mt-4{margin-top:16px;} .mb-0{margin-bottom:0;}.mb-1{margin-bottom:4px;}.mb-2{margin-bottom:8px;}.mb-3{margin-bottom:12px;}.mb-4{margin-bottom:16px;} .ml-0{margin-left:0;}.ml-1{margin-left:4px;}.ml-2{margin-left:8px;}.ml-3{margin-left:12px;}.ml-4{margin-left:16px;} .mr-0{margin-right:0;}.mr-1{margin-right:4px;}.mr-2{margin-right:8px;}.mr-3{margin-right:12px;}.mr-4{margin-right:16px;} .gap-1>*{margin-right:4px;}.gap-2>*{margin-right:8px;}.gap-3>*{margin-right:12px;}.gap-4>*{margin-right:16px;}" }; }
+  "./styles.css": function(exports, module) { module.exports = { __esModule: true, default: "/* Clean-room Simoder layout & slot geometry primitives (visuals come exclusively from SimCity CSS & scrui) */ [data-simoder-slot],[data-simoder-slot] *,[data-simoder-slot] *:focus,[data-simoder-slot] *:active,.simoder-modal-slot,.simoder-modal-slot *,.simoder-modal-slot *:focus,.simoder-modal-slot *:active,.simoder-region-tile-btn,.simoder-region-tile-btn:focus,.simoder-region-tile-btn:active,.simoder-close-btn,.simoder-close-btn:focus,.simoder-icon-btn,.simoder-icon-btn:focus{outline:none !important;outline-width:0 !important;-webkit-tap-highlight-color:rgba(0,0,0,0);} .simoder-slot-launcher{position:fixed;left:305px;bottom:8px;z-index:10;font-family:EAAGSimCityStdBk,Arial,Helvetica,sans-serif;} .simoder-slot-launcher>*{pointer-events:auto;display:inline-block;margin:0 4px;} .simoder-slot-hub{position:fixed;left:44px;bottom:84px;z-index:99980;font-family:EAAGSimCityStdBk,Arial,Helvetica,sans-serif;display:none;} .simoder-slot-region{position:fixed;z-index:99982;font-family:EAAGSimCityStdBk,Arial,Helvetica,sans-serif;display:none;} .simoder-region-tile-btn{position:absolute;right:6px;bottom:6px;z-index:25;padding:3px 9px;font-family:EAAGSimCityStdBk,Arial,Helvetica,sans-serif;font-size:11px;font-weight:bold;text-transform:uppercase;letter-spacing:0.3px;border:1px solid #95a0ac;cursor:inherit;outline:none;} .simoder-slot-ingame{position:fixed;z-index:99980;font-family:EAAGSimCityStdBk,Arial,Helvetica,sans-serif;display:none;} .simoder-slot-hud-top{position:fixed;top:10px;left:50%;margin-left:-240px;width:480px;z-index:15000;pointer-events:none;text-align:center;} .simoder-slot-hud-top>*{pointer-events:auto;display:inline-block;margin:0 4px;} .simoder-slot-hud-dock{position:fixed;left:16px;top:120px;z-index:15000;pointer-events:auto;} .simoder-slot-hud-windows{position:fixed;left:0;top:0;width:0;height:0;z-index:18000;pointer-events:none;} .simoder-modal-slot{position:fixed;top:0;left:0;right:0;bottom:0;z-index:99990;background:rgba(18,22,26,0.68);font-family:EAAGSimCityStdBk,Arial,Helvetica,sans-serif;overflow:hidden;} .simoder-modal{position:fixed;top:28px;left:50%;width:620px;margin-left:-310px;overflow:hidden;box-sizing:border-box;font-family:EAAGSimCityStdBk,Arial,Helvetica,sans-serif;} .simoder-window{position:fixed;min-width:260px;min-height:140px;overflow:hidden;box-sizing:border-box;font-family:EAAGSimCityStdBk,Arial,Helvetica,sans-serif;pointer-events:auto;} .simoder-window-header{position:relative;height:32px;line-height:32px;padding:0 58px 0 12px;cursor:default;-webkit-user-select:none;user-select:none;} .simoder-window-body{padding:10px 12px;overflow-y:auto;box-sizing:border-box;} .simoder-modal-header{position:relative;height:40px;line-height:40px;padding:0 44px;box-sizing:border-box;} .simoder-modal-title{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;-webkit-user-select:none;user-select:none;cursor:default;} .simoder-modal-title-selectable{-webkit-user-select:text;user-select:text;cursor:text;} .simoder-close-btn,.simoder-icon-btn{position:absolute;top:8px;right:8px;left:auto;bottom:auto;width:22px;height:22px;margin:0;padding:0;display:block;z-index:10;cursor:inherit;pointer-events:auto;outline:none;-webkit-user-select:none;box-sizing:border-box;} .simoder-modal-header>.simoder-close-btn{top:9px;right:10px;} .simoder-modal-header>.simoder-minimize-btn{top:9px;right:36px;} .simoder-window-header>.simoder-close-btn{top:5px;right:6px;} .simoder-window-header>.simoder-minimize-btn{top:5px;right:32px;} .simoder-close-btn-inline{position:relative;top:auto;right:auto;display:inline-block;vertical-align:middle;} .simoder-close-btn-disabled{opacity:0.6;} .simoder-icon-btn-round{-webkit-border-radius:9999px;border-radius:9999px;} .simoder-icon-btn-square{-webkit-border-radius:4px;border-radius:4px;} .simoder-icon-btn-sm{width:18px;height:18px;line-height:16px;font-size:12px;} .simoder-icon-btn-md{width:22px;height:22px;line-height:20px;font-size:15px;} .simoder-icon-btn-lg{width:28px;height:28px;line-height:26px;font-size:18px;} .simoder-icon-btn-img{display:block;width:100%;height:100%;pointer-events:none;} .simoder-window-controls{position:absolute;top:5px;right:6px;display:inline-block;vertical-align:middle;white-space:nowrap;} .simoder-window-controls>.simoder-icon-btn{position:relative;top:auto;right:auto;display:inline-block;vertical-align:middle;margin-left:4px;} .simoder-window-controls-inline{position:relative;top:auto;right:auto;} .simoder-has-close-btn{position:relative;padding-right:34px;} .simoder-close-btn-glyph,.simoder-icon-btn-glyph{display:block;line-height:inherit;text-align:center;pointer-events:none;} .simoder-modal-body{position:absolute;top:40px;left:0;right:0;bottom:46px;padding:10px 14px;overflow-y:auto;box-sizing:border-box;} .simoder-modal-body-nofooter{bottom:0;} .simoder-modal-footer{position:absolute;left:0;right:0;bottom:0;height:46px;padding:9px 14px;text-align:right;box-sizing:border-box;} .simoder-modal-footer .simoder-row{margin:0;} .simoder-modal-footer .simoder-row>*{margin-right:0;margin-left:8px;} .simoder-panel{position:static;padding:8px 10px;margin:6px 0;-webkit-user-select:none;user-select:none;cursor:default;} .simoder-panel-scroll{max-height:260px;overflow-y:auto;padding:6px;margin:6px 0 0 0;box-sizing:border-box;-webkit-user-select:none;user-select:none;cursor:default;} .simoder-panel-scroll>.simoder-panel:first-child{margin-top:0;} .simoder-panel-scroll>.simoder-panel:last-child{margin-bottom:0;} .simoder-panel-danger{border-left:4px solid #c93d32;-webkit-user-select:none;user-select:none;cursor:default;} .simoder-row{margin:5px 0;} .simoder-row>*{display:inline-block;vertical-align:middle;margin-right:8px;} .simoder-row>.simoder-close-btn{display:block;margin-right:0;} .simoder-row>.simoder-close-btn-inline{display:inline-block;margin-right:6px;} .simoder-badge{position:relative;z-index:2;background:#d94235;color:#ffffff;-webkit-border-radius:9px;border-radius:9px;padding:1px 6px;margin-left:6px;font-size:10px;font-weight:bold;vertical-align:middle;-webkit-user-select:none;user-select:none;cursor:default;} .simoder-notification-indicator{position:absolute;top:-4px;right:-4px;min-width:8px;height:8px;padding:0 3px;line-height:8px;margin-left:0;pointer-events:none;} .simoder-badge-ok{background:#2d9620;} .simoder-badge-muted{background:#667788;} .simoder-text{margin-bottom:4px;text-align:left;-webkit-user-select:none;user-select:none;cursor:default;} .simoder-text-muted{margin-bottom:4px;word-break:break-word;text-align:left;-webkit-user-select:none;user-select:none;cursor:default;} .simoder-text-title{margin-bottom:4px;text-align:left;-webkit-user-select:none;user-select:none;cursor:default;} .simoder-text-danger{color:#b91c1c;font-weight:bold;-webkit-user-select:none;user-select:none;cursor:default;} .simoder-text-code{font-family:\"Lucida Typewriter Std\",Consolas,monospace;font-size:12px;line-height:17px;white-space:pre-wrap;word-break:break-word;padding:8px 10px;-webkit-user-select:text;user-select:text;cursor:text;} .simoder-text-selectable{-webkit-user-select:text;user-select:text;cursor:text;} .simoder-divider{width:100%;height:2px;margin:6px 0;} .simoder-field{margin:6px 0;} .simoder-field-label{margin-bottom:3px;text-align:left;} .simoder-native-input{width:100%;height:100%;margin:0;padding:0 8px;border:0;outline:none;box-sizing:border-box;-webkit-user-select:text !important;user-select:text !important;pointer-events:auto !important;} .simoder-tab-bar{margin-bottom:8px;} .simoder-mods-tabs .simoder-tab-bar{padding:3px 0;} .simoder-pagination-dots{text-align:center;margin:6px 0;} .simoder-dot-btn{display:inline-block;width:10px;height:10px;padding:0;margin:0 4px;border:1px solid #8a96a3;-webkit-border-radius:9999px;border-radius:9999px;background:#d0d7de;cursor:inherit;outline:none;} .simoder-dot-btn-active{width:12px;height:12px;background:#20a4ea;border-color:#0d80c4;} .simoder-hud-dock{padding:6px;} .simoder-app-window-slot{position:relative;width:100%;height:100%;font-family:EAAGSimCityStdBk,Arial,Helvetica,sans-serif;overflow:hidden;box-sizing:border-box;border:1px solid #5a6672;-webkit-box-shadow:inset 0 0 0 1px rgba(255,255,255,0.65);box-shadow:inset 0 0 0 1px rgba(255,255,255,0.65);-webkit-border-radius:0;border-radius:0;background:#eaeef2;} .simoder-sharp-surface,.simoder-sharp-header{-webkit-border-radius:0 !important;border-radius:0 !important;} .simoder-launcher-shell{position:relative;width:100%;height:100%;overflow:hidden;box-sizing:border-box;-webkit-border-radius:0;border-radius:0;} .simoder-launcher-shell-body{position:absolute;top:34px;left:0;right:0;bottom:0;overflow:hidden;box-sizing:border-box;} .simoder-custom-appbar{position:relative;width:100%;z-index:20;box-sizing:border-box;border-bottom:1px solid #9aa6b2;-webkit-user-select:none;user-select:none;} .simoder-custom-appbar-top{position:relative;height:33px;line-height:33px;padding:0 150px 0 12px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;cursor:default;} .simoder-custom-appbar-title{display:inline-block;vertical-align:middle;font-weight:bold;} .simoder-custom-appbar-toolbar{padding:6px 10px;border-top:1px solid rgba(140,153,166,0.45);background:rgba(240,244,247,0.85);} .simoder-custom-appbar-toolbar .simoder-row{margin:0;} .simoder-window-controls-tray{position:absolute;top:0;right:0;z-index:25;} .simoder-custom-btn,.simoder-custom-round-btn{-webkit-user-select:none;user-select:none;} .simoder-custom-btn-disabled,.simoder-custom-round-btn.simoder-close-btn-disabled{opacity:0.65;} .simoder-custom-combobox-sep-dark{background:rgba(128,128,128,0.45);} .simoder-custom-combobox-sep-light{background:rgba(255,255,255,0.75);} .simoder-combobox-portal{border:1px solid #5a6672;-webkit-box-shadow:0 4px 12px rgba(0,0,0,0.35);box-shadow:0 4px 12px rgba(0,0,0,0.35);background:#f2f5f8;} .simoder-combobox-option{padding:5px 10px;font-family:EAAGSimCityStdBk,Arial,Helvetica,sans-serif;font-size:12px;color:#265e94;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-bottom:1px solid rgba(160,172,184,0.28);} .simoder-combobox-option-active{background:#dce9f5;color:#143e66;} .simoder-combobox-option-selected{font-weight:bold;background:#1ebcff;color:#ffffff;} .simoder-custom-slider-track{border:1px solid rgba(90,102,114,0.65);background:#bfc8d2;} .simoder-custom-slider-fill{background:#1ebcff;} .simoder-custom-progress-track{border:1px solid rgba(90,102,114,0.55);} .simoder-treetable{position:relative;width:100%;box-sizing:border-box;border:1px solid #8c99a6;background:#eef2f5;-webkit-border-radius:0;border-radius:0;outline:none;} .simoder-treetable-body{overflow-y:auto;overflow-x:hidden;max-height:360px;} .simoder-treetable-grid{width:100%;table-layout:fixed;border-collapse:collapse;border-spacing:0;} .simoder-treetable-thead th{position:sticky;top:0;z-index:3;background:#e3e8ee;border-bottom:1px solid #8c99a6;} .simoder-treetable-th{padding:5px 8px;font-size:11px;font-weight:bold;text-align:left;color:#265e94;border-right:1px solid rgba(140,153,166,0.45);overflow:hidden;white-space:nowrap;text-overflow:ellipsis;box-sizing:border-box;} .simoder-treetable-th:last-child{border-right:none;} .simoder-treetable-row{cursor:pointer;background:#f7f9fb;} .simoder-treetable-row:hover{background:#e4eff8;} .simoder-treetable-row-active{background:#1ebcff !important;color:#ffffff !important;} .simoder-treetable-row-active .simoder-treetable-label,.simoder-treetable-row-active .simoder-treetable-cell-text{color:#ffffff !important;} .simoder-treetable-row-disabled{opacity:0.55;cursor:default;} .simoder-treetable-cell{padding:4px 8px;font-size:12px;color:#2d4862;border-right:1px solid rgba(140,153,166,0.42);border-bottom:1px solid rgba(140,153,166,0.35);vertical-align:middle;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;box-sizing:border-box;} .simoder-treetable-cell:last-child{border-right:none;} .simoder-treetable-tree-line{position:relative;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;box-sizing:border-box;} .simoder-treetable-expander{display:inline-block;width:16px;height:16px;line-height:16px;text-align:center;vertical-align:middle;margin-right:3px;cursor:pointer;} .simoder-treetable-expander-empty{cursor:default;} .simoder-treetable-label,.simoder-treetable-cell-text{vertical-align:middle;} .simoder-treetable-badge{position:absolute;right:2px;top:50%;margin-top:-8px;margin-left:0;} .simoder-checkbox-row{position:relative;width:100%;max-width:100%;min-height:28px;padding:4px 34px 4px 0;box-sizing:border-box;border-bottom:1px solid rgba(140,153,166,0.35);} .simoder-checkbox-label{display:inline-block;max-width:100%;line-height:20px;vertical-align:middle;word-wrap:break-word;} .simoder-accordion{width:100%;box-sizing:border-box;border:1px solid #8c99a6;background:#f4f6f8;} .simoder-accordion-item{border-bottom:1px solid rgba(140,153,166,0.45);} .simoder-accordion-item:last-child{border-bottom:none;} .simoder-accordion-header{position:relative;height:26px;line-height:26px;padding:0 28px 0 10px;cursor:pointer;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;-webkit-user-select:none;user-select:none;box-sizing:border-box;} .simoder-accordion-header-disabled{opacity:0.55;cursor:default;} .simoder-accordion-title{vertical-align:middle;} .simoder-accordion-body{padding:8px 10px;border-top:1px solid rgba(140,153,166,0.35);box-sizing:border-box;} .simoder-split-view{position:relative;width:100%;height:100%;min-height:420px;box-sizing:border-box;overflow:hidden;} .simoder-split-drawer-wrap{position:absolute;top:0;left:0;bottom:0;width:304px;overflow:hidden;padding:8px;box-sizing:border-box;border-right:1px solid #9aa6b2;-webkit-border-radius:0;border-radius:0;} .simoder-split-content-wrap{position:absolute;top:0;right:0;bottom:0;left:304px;overflow-y:auto;overflow-x:hidden;padding:10px 14px;box-sizing:border-box;-webkit-border-radius:0;border-radius:0;} .simoder-nav-drawer{position:relative;height:100%;padding:6px;margin:0;box-sizing:border-box;} .simoder-nav-drawer>.simoder-field{margin:0;width:100%;box-sizing:border-box;} .simoder-nav-drawer>.simoder-treetable{position:absolute;top:44px;left:6px;right:6px;bottom:6px;width:auto;margin-top:0;} .simoder-nav-drawer .simoder-treetable-body{position:absolute;top:0;left:0;right:0;bottom:0;max-height:none;} .simoder-split-content{padding:6px;margin:0;box-sizing:border-box;max-width:100%;} .simoder-tree-folder{margin:2px 0;} .simoder-tree-children,.simoder-tree-sub-children{margin-top:1px;} .simoder-preview-stage{position:relative;padding:18px;margin:8px 0;min-height:130px;max-width:100%;overflow-x:auto;box-sizing:border-box;} .simoder-btn>.simoder-custom-notification,.simoder-custom-btn>.simoder-custom-notification,.simoder-custom-tab>.simoder-custom-notification{position:absolute !important;top:-5px;right:-5px;z-index:4;pointer-events:none;} .simoder-custom-tabs-bar{margin-bottom:8px;} .simoder-preview-stage-dark{background:#182028;color:#e8eef4;} .simoder-preview-stage-contrast{background:#cfd8e3;color:#1f2b37;} .simoder-game-layout{position:relative;overflow:hidden;box-sizing:border-box;margin:4px 0;} .simoder-scrui-el{position:absolute;box-sizing:border-box;} .simoder-scrui-text{position:relative;width:100%;height:100%;overflow:hidden;} .pinTopLeft,.pinTop,.pinTopRight,.pinRight,.pinBottomRight,.pinBottom,.pinBottomLeft,.pinLeft,.pinCenter{position:absolute;pointer-events:none;} @-webkit-keyframes simoderFadeIn{from{opacity:0;}to{opacity:1;}} @-webkit-keyframes simoderSlideUp{from{opacity:0;-webkit-transform:translateY(8px);}to{opacity:1;-webkit-transform:translateY(0);}} @-webkit-keyframes simoderSlideDown{from{opacity:0;-webkit-transform:translateY(-8px);}to{opacity:1;-webkit-transform:translateY(0);}} @-webkit-keyframes simoderScaleIn{from{opacity:0;-webkit-transform:scale(0.94);}to{opacity:1;-webkit-transform:scale(1);}} .simoder-anim-fade{-webkit-animation:simoderFadeIn 180ms ease-out;} .simoder-anim-slide-up{-webkit-animation:simoderSlideUp 220ms ease-out;} .simoder-anim-slide-down{-webkit-animation:simoderSlideDown 220ms ease-out;} .simoder-anim-scale{-webkit-animation:simoderScaleIn 180ms ease-out;} .block{display:block;}.inline-block{display:inline-block;}.hidden{display:none;} .text-left{text-align:left;}.text-center{text-align:center;}.text-right{text-align:right;} .font-bold{font-weight:bold;}.font-normal{font-weight:normal;}.uppercase{text-transform:uppercase;} .text-xs{font-size:11px;}.text-sm{font-size:12px;}.text-base{font-size:14px;} .truncate{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;} .w-full{width:100%;box-sizing:border-box;}.w-half{width:50%;box-sizing:border-box;} .rounded-none{-webkit-border-radius:0;border-radius:0;}.rounded-sm{-webkit-border-radius:2px;border-radius:2px;}.rounded-md{-webkit-border-radius:4px;border-radius:4px;}.rounded-full{-webkit-border-radius:999px;border-radius:999px;} .opacity-50{opacity:0.5;}.opacity-75{opacity:0.75;}.opacity-100{opacity:1;} .p-0{padding:0;}.p-1{padding:4px;}.p-2{padding:8px;}.p-3{padding:12px;}.p-4{padding:16px;} .px-0{padding-left:0;padding-right:0;}.px-1{padding-left:4px;padding-right:4px;}.px-2{padding-left:8px;padding-right:8px;}.px-3{padding-left:12px;padding-right:12px;}.px-4{padding-left:16px;padding-right:16px;} .py-0{padding-top:0;padding-bottom:0;}.py-1{padding-top:4px;padding-bottom:4px;}.py-2{padding-top:8px;padding-bottom:8px;}.py-3{padding-top:12px;padding-bottom:12px;}.py-4{padding-top:16px;padding-bottom:16px;} .m-0{margin:0;}.m-1{margin:4px;}.m-2{margin:8px;}.m-3{margin:12px;}.m-4{margin:16px;} .mt-0{margin-top:0;}.mt-1{margin-top:4px;}.mt-2{margin-top:8px;}.mt-3{margin-top:12px;}.mt-4{margin-top:16px;} .mb-0{margin-bottom:0;}.mb-1{margin-bottom:4px;}.mb-2{margin-bottom:8px;}.mb-3{margin-bottom:12px;}.mb-4{margin-bottom:16px;} .ml-0{margin-left:0;}.ml-1{margin-left:4px;}.ml-2{margin-left:8px;}.ml-3{margin-left:12px;}.ml-4{margin-left:16px;} .mr-0{margin-right:0;}.mr-1{margin-right:4px;}.mr-2{margin-right:8px;}.mr-3{margin-right:12px;}.mr-4{margin-right:16px;} .gap-1>*{margin-right:4px;}.gap-2>*{margin-right:8px;}.gap-3>*{margin-right:12px;}.gap-4>*{margin-right:16px;} .simoder-slot-loading{position:fixed;left:50%;bottom:30px;-webkit-transform:translateX(-50%);transform:translateX(-50%);z-index:99985;font-family:EAAGSimCityStdBk,Arial,Helvetica,sans-serif;pointer-events:none;text-align:center;min-width:260px;} .simoder-slot-loading[data-simoder-city-loading]{bottom:auto;-webkit-transform:translate(-50%,-50%);transform:translate(-50%,-50%);box-sizing:border-box;padding:8px 12px 5px;background:rgba(16,28,34,.88);border-radius:4px;} .simoder-slot-loading .simoder-native-control *{pointer-events:none!important;} .simoder-loading-status-text{font-size:13px;color:#e8eef4;text-shadow:0 1px 2px rgba(0,0,0,0.8);margin-bottom:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;} .simoder-loading-status-percent{font-size:12px;color:#bfe0ff;margin-top:5px;font-weight:bold;} .simoder-progress-indeterminate{-webkit-animation:simoderLoadingPulse 1.1s ease-in-out infinite alternate;} @-webkit-keyframes simoderLoadingPulse{from{opacity:0.55;}to{opacity:1;}}" }; }
   };
   var __cache = {};
   function __normalize(baseId, request) {

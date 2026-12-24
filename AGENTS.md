@@ -1,5 +1,13 @@
 # Repository instructions
 
+## Ownership and acceptance
+
+- Simoder Base is the mandatory bridge mod between Simoder's low-level host operations and mods. It owns mod-facing APIs, interfaces, UI abstraction, lifecycle/task helpers, always-on mod/region management, UI for mods and common modules.
+- Do not add game-scene or gameplay modifications, and do not duplicate low-level host operations owned by Simoder or add a second copy of an existing Base helper. Route a missing lower-layer capability to the Orchestrator with evidence.
+- Every implementation receives an independent nonauthor audit before acceptance. The auditor owns the finding registry/verdict; implementers may rebut with evidence. Technical deadlocks go to the Orchestrator (unless it authored the audited scope, then a nonauthor auditor or the Product Owner decides). Every `MUST` must be fixed or explicitly excepted by the Product Owner and every `SHOULD` needs a recorded disposition. No self-audit or silent findings.
+- Keep files/functions single-responsibility, document every function in the repository's language convention, and add tests for contracts, error paths and performance-sensitive behavior. Follow the workspace rules, DoD and boundary contract.
+- For delegated children, the workspace `simoder-delegation` contract takes precedence over the multi-phase continuous-implementation section below: deliver one assigned phase only, do not self-schedule full gates or live integration, and leave stage-wide verification to the Orchestrator. The independent audit before acceptance remains required.
+
 ## Continuous implementation and final audit
 
 - Work autonomously in large coherent increments until the requested objective is implemented. Continue within the same active task across internal fixes and context continuations; do not end a turn merely to report progress or because an investigation is difficult. Send concise progress updates while work continues.

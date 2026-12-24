@@ -2,6 +2,11 @@
 triggerLabel: Mody
 regionTriggerLabel: Mody regionu
 modalTitle: Simoder — Mody i bezpieczeństwo natywnych DLL
+loadFailureTitle: Nie udało się wczytać miasta
+loadFailureReasonPrefix: "Powód: "
+loadFailureCodePrefix: "Kod: "
+loadFailureLogHint: Pełne szczegóły znajdują się w logu Simodera (region-load) oraz w pierścieniu MCP regionLoadDiagnostics.
+loadFailureDismiss: Zamknij
 regionModalTitlePrefix: "Mody regionu — "
 regionNotice: Kontekst modów regionu: zmiany tutaj dotyczą wyłącznie wybranego regionu i nie przenoszą się na inne regiony.
 regionOnBadge: WŁ. W REGIONIE
@@ -55,3 +60,25 @@ tabDevelopment: Deweloperskie
 devHeader: Narzędzia deweloperskie i rozszerzenia
 devNotice: Uruchamiaj osobne, niemodalne okna narzędzi zarejestrowanych przez aktywne mody.
 openToolLabel: Otwórz
+loadingStatusInit: Inicjalizacja…
+loadingStatusLauncherPanels: Przygotowywanie paneli menu…
+loadingStatusRegionTerrain: Przygotowywanie terenu regionu…
+loadingStatusLauncherData: Przygotowywanie danych menu…
+loadingStatusWaiting: Wczytywanie…
+loadingStatusFinalizing: Kończenie…
+loadingStatusComplete: Gotowe
+loadingStatusError: Nie udało się wczytać
+consentTitle: "Prośba o dostęp MCP — {requester}"
+consentAsk: "{requester} chce wykonać: {action}."
+consentActionLoad: "wczytać miasto „{cityName}” w regionie „{regionName}”"
+consentActionSave: "zapisać miasto „{cityName}” w regionie „{regionName}”"
+consentActionExit: "zapisać i wyjść z miasta „{cityName}” w regionie „{regionName}” do menu głównego"
+consentRegion: "Region: {regionName}"
+consentCity: "Miasto: {cityName}"
+consentRequester: "Prosi: {requester}"
+consentReason: "Powód: {reason}"
+consentWarning: "Zezwól tylko, jeśli sam o to prosiłeś. Zgoda jest jednorazowa, nie jest zapisywana i wygasa przy zmianie miasta lub powrocie do menu."
+consentScopeNote: "„Zezwól dla tego regionu” działa tylko w tej sesji i tylko dla tej akcji w tym regionie."
+consentAllow: "Zezwól"
+consentDeny: "Odmów"
+consentAllowRegion: "Zezwól dla tego regionu (ta sesja)"

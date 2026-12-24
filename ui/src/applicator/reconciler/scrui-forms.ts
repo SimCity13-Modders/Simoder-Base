@@ -513,7 +513,7 @@ export function renderNativeCheckboxNode(
     return renderUnavailable(doc, "Checkbox", sourceRef);
 }
 
-/** Render SimCity's `Layouts/Region/ProgressBar_horizontal.js` (`242323479` moving fill bar). */
+/** Render SimCity's `Layouts/Region/ProgressBar_horizontal.js` (`242323479` fill bar). */
 export function renderNativeProgressNode(
     host: any,
     doc: Document,
@@ -522,19 +522,21 @@ export function renderNativeProgressNode(
     const sourceRef = String(node.source || "Layouts/Region/ProgressBar_horizontal.js");
     const rawTree = host && host.gameLayouts ? host.gameLayouts[sourceRef] : null;
     const rt = getScruiRoot();
+    // @summary Indeterminate shows no percentage and keeps the fill empty (never fabricate accuracy).
+    const indeterminate = node.indeterminate === true;
     const pMin = typeof node.min === "number" ? node.min : 0;
     const pMax = typeof node.max === "number" && node.max > pMin ? node.max : pMin + 100;
     let pCur = Number(node.value !== undefined && node.value !== null ? node.value : pMin);
     if (isNaN(pCur)) { pCur = pMin; }
-    const ratio = Math.max(0, Math.min(1, (pCur - pMin) / (pMax - pMin)));
+    const ratio = indeterminate ? 0 : Math.max(0, Math.min(1, (pCur - pMin) / (pMax - pMin)));
     const pct = Math.round(ratio * 100);
 
     const outer = doc.createElement("div");
-    outer.className = cx("simoder-field", node.className);
+    outer.className = cx("simoder-field", node.className, indeterminate ? "simoder-progress-indeterminate" : undefined);
     if (node.label) {
         const lbl = doc.createElement("div");
         lbl.className = "simoder-field-label achievementModuleTitle";
-        lbl.textContent = String(node.label) + " (" + pct + "%)";
+        lbl.textContent = indeterminate ? String(node.label) : String(node.label) + " (" + pct + "%)";
         outer.appendChild(lbl);
     }
 
@@ -545,7 +547,8 @@ export function renderNativeProgressNode(
         clone.left = 0;
         clone.top = 0;
         const barW = typeof node.width === "number" && node.width > 60 ? node.width : 260;
-        const barH = 20;
+        const barH = typeof node.height === "number" && node.height >= 6 ? Math.round(node.height) : 20;
+        const innerH = Math.max(6, Math.round(barH * 0.75));
         clone.width = barW;
         clone.height = barH;
 
@@ -553,11 +556,11 @@ export function renderNativeProgressNode(
         if (control && control.mRootElement) {
             control.SetPosition(0, 0, barW, barH);
             if (control.mChildren && control.mChildren[0] && typeof control.mChildren[0].SetPosition === "function") {
-                control.mChildren[0].SetPosition(0, 0, barW, 15);
+                control.mChildren[0].SetPosition(0, 0, barW, innerH);
             }
             const fillCtrl = typeof control.FindControlByID === "function" ? control.FindControlByID(242323479) : null;
             if (fillCtrl && typeof fillCtrl.SetPosition === "function") {
-                fillCtrl.SetPosition(0, 0, Math.max(0, Math.round(barW * ratio)), 15);
+                fillCtrl.SetPosition(0, 0, Math.max(0, Math.round(barW * ratio)), innerH);
             }
             outer.appendChild(registerTrackedControl(host, doc, control, barW, barH, undefined, sourceRef));
             return outer;
