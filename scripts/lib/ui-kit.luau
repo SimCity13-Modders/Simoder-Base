@@ -66,6 +66,7 @@ local GameUi = table.freeze({
     }),
     Common = table.freeze({
         StandardButton = "0x17A4BA99#241725112",
+        MenuButton = "Layouts/GlobalUI2.js#212665064",
         ConfirmButton = "0x0BDF6A39#250014816",
         DangerButton = "0x0BDF6A39#250014817",
         CloseButton = "Layouts/GlobalUI/CloseButton.js#240419369",
@@ -242,10 +243,12 @@ local function buttonNode(opts)
         local height = opts.appearance.height
         assert(height == nil or (type(height) == "number" and height >= 1 and height <= 128 and height == math.floor(height)), "UI_KIT_INVALID_HEIGHT")
     end
+    local explicitSource = (type(opts.source) == "string" and #opts.source > 0) and opts.source or nil
     local resolvedSource = resolveDefaultButtonSource(opts)
     return withCommon(opts, {
         kind = "game_layout",
         id = opts.id,
+        source = explicitSource,
         label = opts.label,
         text = opts.copyText,
         badge = opts.badge,
@@ -401,6 +404,11 @@ local UiKit = {
     StandardButton = function(opts)
         local copy = table.clone(opts or {})
         copy.source = copy.source or GameUi.Common.StandardButton
+        return buttonNode(copy)
+    end,
+    MenuButton = function(opts)
+        local copy = table.clone(opts or {})
+        copy.source = copy.source or GameUi.Common.MenuButton
         return buttonNode(copy)
     end,
     ConfirmButton = function(opts)

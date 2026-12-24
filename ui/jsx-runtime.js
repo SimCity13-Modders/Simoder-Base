@@ -443,6 +443,7 @@ export const GameUi = Object.freeze({
     Launcher: Object.freeze({ ViewUpdates: 242330041, CloseButton: "0xC3969E96#245250668", MinimizeButton: "0xC3969E96#245250678" }),
     Common: Object.freeze({
         StandardButton: "0x17A4BA99#241725112",
+        MenuButton: "Layouts/GlobalUI2.js#212665064",
         ConfirmButton: "0x0BDF6A39#250014816",
         DangerButton: "0x0BDF6A39#250014817",
         CloseButton: "Layouts/GlobalUI/CloseButton.js#240419369",
@@ -498,10 +499,12 @@ export function Button(props) {
             : textParts.length > 0
               ? textParts.join("")
               : undefined;
+    const explicitSource = typeof p.source === "string" && p.source.length > 0 ? p.source : undefined;
     const resolvedSource = resolveDefaultButtonSource(p);
     return withCommon(p, {
         kind: "game_layout",
         id: p.id,
+        source: explicitSource,
         label: textFromChildren,
         text: p.copyText,
         badge: p.badge,
@@ -520,6 +523,11 @@ export function Button(props) {
 export function StandardButton(props) {
     const p = props || {};
     return Button({ ...p, source: p.source || GameUi.Common.StandardButton });
+}
+
+export function MenuButton(props) {
+    const p = props || {};
+    return Button({ ...p, source: p.source || GameUi.Common.MenuButton });
 }
 
 export function ConfirmButton(props) {

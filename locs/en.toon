@@ -2,6 +2,11 @@
 triggerLabel: Mods
 regionTriggerLabel: Region Mods
 modalTitle: Simoder — Mods & Native DLL Security
+loadFailureTitle: City load failed
+loadFailureReasonPrefix: "Reason: "
+loadFailureCodePrefix: "Code: "
+loadFailureLogHint: Full details are in the Simoder region-load log and the MCP regionLoadDiagnostics ring.
+loadFailureDismiss: Dismiss
 regionModalTitlePrefix: "Region Mods — "
 regionNotice: Per-region mod context: changes here apply only when playing this region without leaking into other regions.
 regionOnBadge: REGION ON
@@ -55,3 +60,25 @@ tabDevelopment: Development
 devHeader: Developer Tools & Mod Extensions
 devNotice: Launch standalone non-modal developer tools registered by active mods.
 openToolLabel: Open
+loadingStatusInit: Initializing…
+loadingStatusLauncherPanels: Preparing menu panels…
+loadingStatusRegionTerrain: Preparing region terrain…
+loadingStatusLauncherData: Preparing menu data…
+loadingStatusWaiting: Loading…
+loadingStatusFinalizing: Finalizing…
+loadingStatusComplete: Ready
+loadingStatusError: Load failed
+consentTitle: "MCP access request — {requester}"
+consentAsk: "{requester} wants to {action}."
+consentActionLoad: "load city “{cityName}” in region “{regionName}”"
+consentActionSave: "save city “{cityName}” in region “{regionName}”"
+consentActionExit: "save and exit city “{cityName}” in region “{regionName}” to the main menu"
+consentRegion: "Region: {regionName}"
+consentCity: "City: {cityName}"
+consentRequester: "Requested by: {requester}"
+consentReason: "Reason: {reason}"
+consentWarning: "Allow only if you requested this. The permission is one-time, is not saved, and ends when the city changes or you return to the menu."
+consentScopeNote: "“Allow for this region” lasts only for this session and only for this action in this region."
+consentAllow: "Allow"
+consentDeny: "Deny"
+consentAllowRegion: "Allow for this region (this session)"

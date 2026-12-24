@@ -185,6 +185,7 @@ export function renderDeclarativeNode(host: any, doc: Document, patchId: string,
             },
         });
     } else if (kind === "button" || kind === "toolbar_button") {
+        skipDefaultChildren = true;
         el = renderGameLayoutNode(
             host,
             doc,
@@ -203,6 +204,11 @@ export function renderDeclarativeNode(host: any, doc: Document, patchId: string,
                 anchor: node.anchor,
                 copyText: node.text,
                 className: node.className,
+                style: node.style,
+                children: node.children,
+                __nativeRenderChild: function (childNode: any) {
+                    return renderDeclarativeNode(host, doc, patchId, childNode, pushEvent);
+                },
             },
             pushEvent
         );
@@ -277,6 +283,7 @@ export function renderDeclarativeNode(host: any, doc: Document, patchId: string,
             return renderDeclarativeNode(host, doc, patchId, childNode, pushEvent);
         });
     } else if (kind === "game_layout") {
+        skipDefaultChildren = true;
         el = renderGameLayoutNode(
             host,
             doc,
@@ -295,6 +302,11 @@ export function renderDeclarativeNode(host: any, doc: Document, patchId: string,
                 anchor: node.anchor,
                 copyText: node.text,
                 className: node.className,
+                style: node.style,
+                children: node.children,
+                __nativeRenderChild: function (childNode: any) {
+                    return renderDeclarativeNode(host, doc, patchId, childNode, pushEvent);
+                },
             },
             pushEvent
         );
@@ -569,6 +581,9 @@ export function renderDeclarativeNode(host: any, doc: Document, patchId: string,
     if (node && node.style) {
         applySafeStyle(el, node.style);
     }
+    (el as any).__simoderStyleOverrides = (node && node.style && typeof node.style === "object") ? node.style : null;
+    (el as any).__simoderExplicitWidth = (node && typeof node.width === "number" && node.width > 0) ? node.width : null;
+    (el as any).__simoderExplicitHeight = (node && typeof node.height === "number" && node.height > 0) ? node.height : null;
 
     const kids = (!skipDefaultChildren && node && node.children) || [];
     for (let i = 0; i < kids.length; i += 1) {

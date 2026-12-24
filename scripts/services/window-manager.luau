@@ -22,12 +22,17 @@ exports.create = function(host, uiManager)
         return prefix .. localId
     end
 
-    --[[ @summary Open or update an app window with optional native operations bound to UI actions. ]]
-    local function openWindow(ownerModId, ownerGeneration, spec, handlerFn)
-        ensureRunning()
+    --[[ @summary Validate the local ID before retaining a session or submitting a window. ]]
+    local function validateId(spec)
         if type(spec) ~= "table" or type(spec.id) ~= "string" or #spec.id == 0 then
             error("WINDOW_ID_REQUIRED", 0)
         end
+    end
+
+    --[[ @summary Open or update an app window with optional native operations bound to UI actions. ]]
+    local function openWindow(ownerModId, ownerGeneration, spec, handlerFn)
+        ensureRunning()
+        validateId(spec)
         if type(spec.node) ~= "table" then
             error("WINDOW_NODE_REQUIRED", 0)
         end
@@ -36,11 +41,10 @@ exports.create = function(host, uiManager)
             cleanNode = uiManager.sanitizeNode(spec.node)
         end
         local wid = fullWindowId(ownerModId, spec.id)
+        if windows[wid] and windows[wid].ownerModId ~= ownerModId then
+            error("WINDOW_OWNER_CONFLICT", 0)
+        end
         rev += 1
-        windows[wid] = {
-            ownerModId = ownerModId,
-            handler = type(handlerFn) == "function" and handlerFn or nil,
-        }
         if hostWin and type(hostWin.open) == "function" then
             hostWin.open({
                 windowId = wid,
@@ -52,10 +56,15 @@ exports.create = function(host, uiManager)
                 minWidth = tonumber(spec.minWidth) or 520,
                 minHeight = tonumber(spec.minHeight) or 340,
                 frame = spec.frame,
+                inspection = spec.inspection == true,
                 revision = rev,
                 node = cleanNode,
             })
         end
+        windows[wid] = {
+            ownerModId = ownerModId,
+            handler = type(handlerFn) == "function" and handlerFn or nil,
+        }
         return wid
     end
 
@@ -108,7 +117,45 @@ exports.create = function(host, uiManager)
 
     local function forMod(ownerModId, ownerGeneration)
         ensureRunning()
+        --[[ @summary Check the live set for this owner only, including after native close. ]]
+        local function isOpen(id)
+            local entry = windows[fullWindowId(ownerModId, tostring(id or ""))]
+            return entry ~= nil and entry.ownerModId == ownerModId
+        end
+        --[[ @summary Check whether this window was open before the replacement started. ]]
+        local function wasOpenBeforeReload(id)
+            local wid = fullWindowId(ownerModId, tostring(id or ""))
+            local previous = preparing and preparing.previous[wid]
+            return previous ~= nil and previous.ownerModId == ownerModId
+        end
+        --[[ @summary Bind an AppWindow specification once and reconcile open state through the manager. ]]
+        local function session(spec, handlerFn)
+            ensureRunning()
+            validateId(spec)
+            local bound = table.clone(spec)
+            --[[ @summary Open only when absent, preserving any live host session. ]]
+            local function show()
+                if not isOpen(bound.id) then openWindow(ownerModId, ownerGeneration, bound, handlerFn) end
+            end
+            --[[ @summary Close the bound window and its host resources. ]]
+            local function close()
+                return closeWindow(ownerModId, bound.id)
+            end
+            return table.freeze({
+                show = show,
+                close = close,
+                --[[ @summary Toggle the window against the current desired state. ]]
+                toggle = function()
+                    if isOpen(bound.id) then close() else show() end
+                end,
+                --[[ @summary Restore only a window open at the start of this reload. ]]
+                restore = function()
+                    if wasOpenBeforeReload(bound.id) then show() end
+                end,
+            })
+        end
         return table.freeze({
+            session = session,
             supportsFrame = hostWin ~= nil and hostWin.supportsFrame == true,
             open = function(spec, handlerFn)
                 return openWindow(ownerModId, ownerGeneration, spec, handlerFn)
@@ -120,21 +167,13 @@ exports.create = function(host, uiManager)
             invokeDevUi = function(id, modId, command)
                 if preparing then return "unavailable" end
                 local wid = fullWindowId(ownerModId, tostring(id))
-                if not windows[wid] or not hostWin or type(hostWin.invokeDevUi) ~= "function" then
+                if not isOpen(wid) or not hostWin or type(hostWin.invokeDevUi) ~= "function" then
                     return "unavailable"
                 end
                 return hostWin.invokeDevUi(ownerModId, wid, tostring(modId), tostring(command))
             end,
-            isOpen = function(id)
-                local wid = fullWindowId(ownerModId, tostring(id or ""))
-                return windows[wid] ~= nil
-            end,
-            --[[ @summary Check whether this window was open before the replacement started. ]]
-            wasOpenBeforeReload = function(id)
-                local wid = fullWindowId(ownerModId, tostring(id or ""))
-                local previous = preparing and preparing.previous[wid]
-                return previous ~= nil and previous.ownerModId == ownerModId
-            end,
+            isOpen = isOpen,
+            wasOpenBeforeReload = wasOpenBeforeReload,
         })
     end
 

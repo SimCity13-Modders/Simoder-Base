@@ -18,9 +18,55 @@ local function nativeStatusText(t, status)
     return tostring(status or "unknown"), "muted"
 end
 
-exports.create = function(host, uiManager, autoUpdater, devTools, windowManager, i18n)
+--[[ @summary Accept only an absolute https link with no whitespace for manual browser handoff. @param url Candidate link. @return True for an allowed link. ]]
+local function isSafeHttpsUrl(url)
+    return type(url) == "string" and string.match(url, "^https://[^%s]+$") ~= nil
+end
+
+--[[ @summary Truncate UTF-8 text to a byte budget without splitting a code point. @param text Source text. @param maxBytes Maximum byte budget. @return Bounded text, with an ellipsis when truncated. ]]
+local function truncateUtf8(text, maxBytes)
+    if type(text) ~= "string" then return "" end
+    if #text <= maxBytes then return text end
+    local cut = math.max(0, maxBytes)
+    local index = cut
+    while index > 0 do
+        local byte = string.byte(text, index)
+        if byte == nil or byte < 128 or byte >= 192 then break end
+        index = index - 1
+    end
+    if index == 0 then return "..." end
+    local lead = string.byte(text, index)
+    local expected = 1
+    if lead >= 240 then expected = 4
+    elseif lead >= 224 then expected = 3
+    elseif lead >= 192 then expected = 2 end
+    if index + expected - 1 > cut then cut = index - 1 end
+    return string.sub(text, 1, cut) .. "..."
+end
+
+--[[ @summary Choose the manual update link for one update result, preferring the host htmlUrl. @param modId Mod identifier. @param update Normalized update result. @return Absolute https link. ]]
+local function manualUrlFor(modId, update)
+    local htmlUrl = type(update) == "table" and update.htmlUrl or nil
+    if isSafeHttpsUrl(htmlUrl) then return htmlUrl end
+    local repository = nil
+    if modId == "simoder" or modId == "core" then
+        repository = "SimCity13-Modders/Simoder"
+    elseif modId == "simoder.base" or modId == "base" then
+        repository = "SimCity13-Modders/Simoder-Base"
+    else
+        local candidate = type(update) == "table" and update.repository or nil
+        if type(candidate) == "string" and string.match(candidate, "^[%w%._%-]+/[%w%._%-]+$") ~= nil then
+            repository = candidate
+        end
+    end
+    if repository then return "https://github.com/" .. repository end
+    return "https://github.com/SimCity13-Modders/Simoder"
+end
+
+exports.create = function(host, uiManager, autoUpdater, devTools, windowManager, i18n, consent)
     local hostMods = (type(host) == "table" and type(host.mods) == "table") and host.mods or nil
     local hostKeybinds = (type(host) == "table" and type(host.keybinds) == "table") and host.keybinds or nil
+    local hostSystem = (type(host) == "table" and type(host.system) == "table") and host.system or nil
     local modI18n = (type(i18n) == "table" and type(i18n.forMod) == "function") and i18n.forMod(BASE_MOD_ID) or nil
     local rawI18n = (type(host) == "table" and type(host.i18n) == "table" and type(host.i18n.resolve) == "function") and host.i18n or nil
     local t = setmetatable({}, {
@@ -58,6 +104,8 @@ exports.create = function(host, uiManager, autoUpdater, devTools, windowManager,
     local keybindSearchQuery = ""
     local feedbackMsg = nil
     local manualModalMod = nil
+    -- Alert sequence the player dismissed; a newer failed load re-opens it.
+    local dismissedLoadFailureSeq = nil
     local lastLocale = "en-us"
     local lastRenderKey = ""
     local actionMap = {}
@@ -67,6 +115,8 @@ exports.create = function(host, uiManager, autoUpdater, devTools, windowManager,
         authoringMods = {},
         keybinds = {},
         baseReady = false,
+        regionFailures = {},
+        loadFailure = nil,
     }
 
     local function fetchSnapshot()
@@ -89,6 +139,8 @@ exports.create = function(host, uiManager, autoUpdater, devTools, windowManager,
                 authoringMods = type(result.authoringMods) == "table" and result.authoringMods or {},
                 keybinds = keybindsList,
                 baseReady = result.baseReady == true,
+                regionFailures = type(result.regionFailures) == "table" and result.regionFailures or {},
+                loadFailure = type(result.loadFailure) == "table" and result.loadFailure or nil,
             }
         else
             snapshot.keybinds = keybindsList
@@ -178,6 +230,16 @@ exports.create = function(host, uiManager, autoUpdater, devTools, windowManager,
                 tostring(m.canEnable),
                 tostring(m.canDisable),
                 tostring(m.diagnostic or ""),
+                tostring(m.regionFailure or ""),
+            }, ":"))
+        end
+        for _, f in ipairs(snapshot.regionFailures or {}) do
+            table.insert(parts, table.concat({
+                "R",
+                tostring(f.modId or ""),
+                tostring(f.region or ""),
+                tostring(f.rule or ""),
+                tostring(f.reason or ""),
             }, ":"))
         end
         for _, kb in ipairs(snapshot.keybinds) do
@@ -190,7 +252,81 @@ exports.create = function(host, uiManager, autoUpdater, devTools, windowManager,
                 tostring(type(kb.conflicts) == "table" and #kb.conflicts or 0),
             }, ":"))
         end
+        local loadFailure = snapshot.loadFailure
+        if type(loadFailure) == "table" then
+            table.insert(parts, table.concat({
+                "L",
+                tostring(loadFailure.sequence or ""),
+                tostring(loadFailure.reason or ""),
+                tostring(loadFailure.code or ""),
+                tostring(loadFailure.messageId or ""),
+                tostring(loadFailure.hint or ""),
+                tostring(loadFailure.detail or ""),
+                tostring(loadFailure.regionId or ""),
+                tostring(loadFailure.cityUid or ""),
+                tostring(loadFailure.environment or ""),
+            }, ":"))
+        else
+            table.insert(parts, "L")
+        end
+        table.insert(parts, "X" .. tostring(dismissedLoadFailureSeq or ""))
         return table.concat(parts, "|")
+    end
+
+    local function activeLoadFailure()
+        local loadFailure = snapshot.loadFailure
+        if type(loadFailure) ~= "table" then return nil end
+        if type(loadFailure.reason) ~= "string" or #loadFailure.reason == 0 then return nil end
+        if dismissedLoadFailureSeq ~= nil and loadFailure.sequence == dismissedLoadFailureSeq then
+            return nil
+        end
+        return loadFailure
+    end
+
+    --[[ @summary Concrete load-failure modal: named reason, code, hint and ids rather than a generic message. ]]
+    local function loadFailureModalNode(alert)
+        local reason = tostring(alert.reason or "")
+        local hint = tostring(alert.hint or "")
+        local code = tostring(alert.code or "")
+        local messageId = tostring(alert.messageId or "")
+        local body = {
+            UiKit.Text(t.loadFailureReasonPrefix .. reason),
+        }
+        if #hint > 0 then
+            table.insert(body, UiKit.Text(hint))
+        end
+        if type(alert.detail) == "string" and #alert.detail > 0 then
+            table.insert(body, UiKit.MutedText(alert.detail))
+        end
+        local ids = {}
+        if alert.regionId ~= nil then
+            table.insert(ids, "region=" .. tostring(alert.regionId))
+        end
+        if alert.cityUid ~= nil then
+            table.insert(ids, "city=" .. tostring(alert.cityUid))
+        end
+        if type(alert.environment) == "string" and #alert.environment > 0 then
+            table.insert(ids, "env=" .. alert.environment)
+        end
+        local meta = t.loadFailureCodePrefix .. code .. " | message " .. messageId
+        if #ids > 0 then
+            meta = meta .. " | " .. table.concat(ids, " ")
+        end
+        table.insert(body, UiKit.MutedText(meta))
+        table.insert(body, UiKit.MutedText(t.loadFailureLogHint))
+        return UiKit.Modal({
+            id = "load_failure_modal",
+            title = t.loadFailureTitle,
+            closeAction = "dismiss_load_failure",
+            body = body,
+            footer = {
+                UiKit.PrimaryButton({
+                    id = "load_failure_dismiss",
+                    label = t.loadFailureDismiss,
+                    action = "dismiss_load_failure",
+                }),
+            },
+        })
     end
 
     local function buildModalNode(t)
@@ -281,33 +417,35 @@ exports.create = function(host, uiManager, autoUpdater, devTools, windowManager,
         local updateCards = {}
         local regularCards = {}
 
-        local function makeUpdateActionButtons(modId, upd, isNativeOrCore)
+        local function makeUpdateActionButtons(modId, upd)
             local rowBtns = {}
-            if isNativeOrCore then
-                local manualId = "manual_update_" .. modId
-                actionMap[manualId] = {
-                    kind = "open_manual_modal",
-                    modId = modId,
-                    url = upd.htmlUrl or upd.downloadUrl or "https://github.com/SimCity13-Modders/Simoder",
-                    version = upd.latestVersion,
-                }
-                table.insert(rowBtns, UiKit.PrimaryButton({
-                    id = manualId,
-                    label = t.updateAction,
-                    action = "open_manual_modal",
-                }))
-            else
+            local update = type(upd) == "table" and upd or {}
+            local canInstall = update.installable == true and type(update.planId) == "string" and #update.planId > 0
+            if canInstall then
                 local updateBtnId = "exec_update_" .. modId
                 actionMap[updateBtnId] = {
                     kind = "exec_update",
                     modId = modId,
-                    url = upd.downloadUrl,
-                    targetDir = (modId == "simoder.base" and "mods/simoder.base") or ("mods/" .. modId),
                 }
                 table.insert(rowBtns, UiKit.PrimaryButton({
                     id = updateBtnId,
                     label = t.updateAction,
                     action = "exec_update",
+                }))
+            else
+                local manualId = "manual_update_" .. modId
+                actionMap[manualId] = {
+                    kind = "open_manual_modal",
+                    modId = modId,
+                    version = update.latestVersion,
+                    url = manualUrlFor(modId, update),
+                    releaseNotes = update.releaseNotes,
+                    installError = update.installError,
+                }
+                table.insert(rowBtns, UiKit.PrimaryButton({
+                    id = manualId,
+                    label = t.manualAction,
+                    action = "open_manual_modal",
                 }))
             end
             return rowBtns
@@ -324,8 +462,8 @@ exports.create = function(host, uiManager, autoUpdater, devTools, windowManager,
                     ),
                 }),
             }
-            if baseUpdate and baseUpdate.hasUpdate and baseUpdate.downloadUrl then
-                local btns = makeUpdateActionButtons("simoder.base", baseUpdate, false)
+            if baseUpdate and baseUpdate.hasUpdate then
+                local btns = makeUpdateActionButtons("simoder.base", baseUpdate)
                 table.insert(baseChildren, UiKit.Row(btns))
             end
             local baseCard = UiKit.Panel({
@@ -339,9 +477,14 @@ exports.create = function(host, uiManager, autoUpdater, devTools, windowManager,
             end
         end
 
+        local authoringIds = {}
+        local shownRegionFailure = {}
         for _, m in ipairs(snapshot.authoringMods) do
             local id = tostring(m.id or "")
+            authoringIds[id] = true
             local displayName = tostring(m.name or id)
+            local regionFailure = (type(m.regionFailure) == "string" and #m.regionFailure > 0) and m.regionFailure or nil
+            if regionFailure ~= nil then shownRegionFailure[id] = true end
             local haystack = string.lower(displayName .. " " .. id)
             if needle == "" or string.find(haystack, needle, 1, true) then
                 local modUpdate = autoUpdater and autoUpdater.getUpdate(id) or nil
@@ -367,7 +510,9 @@ exports.create = function(host, uiManager, autoUpdater, devTools, windowManager,
                                     regEnabled and t.regionOnBadge or t.regionOffBadge,
                                     regEnabled and UiKit.Tones.Primary or UiKit.Tones.Muted
                                 ),
+                                regionFailure and UiKit.Badge(t.statusFailed, UiKit.Tones.Danger) or nil,
                             }),
+                            regionFailure and UiKit.Text(regionFailure) or nil,
                             ctor({
                                 id = toggleId,
                                 label = regEnabled and t.disableLabel or t.enableLabel,
@@ -383,10 +528,14 @@ exports.create = function(host, uiManager, autoUpdater, devTools, windowManager,
                                 (modUpdate and modUpdate.hasUpdate) and t.updateBadge or string.upper(tostring(m.state or "unknown")),
                                 (modUpdate and modUpdate.hasUpdate) and UiKit.Tones.Warning or UiKit.Tones.Muted
                             ),
+                            regionFailure and UiKit.Badge(t.statusFailed, UiKit.Tones.Danger) or nil,
                         }),
                     }
                     if type(m.diagnostic) == "string" and #m.diagnostic > 0 then
                         table.insert(cardChildren, UiKit.MutedText(m.diagnostic))
+                    end
+                    if regionFailure ~= nil then
+                        table.insert(cardChildren, UiKit.Text(regionFailure))
                     end
                     local actionRow = {}
                     if m.canEnable == true or m.canDisable == true then
@@ -400,8 +549,8 @@ exports.create = function(host, uiManager, autoUpdater, devTools, windowManager,
                             action = "toggle_mod",
                         }))
                     end
-                    if modUpdate and modUpdate.hasUpdate and modUpdate.downloadUrl then
-                        local updateBtns = makeUpdateActionButtons(id, modUpdate, false)
+                    if modUpdate and modUpdate.hasUpdate then
+                        local updateBtns = makeUpdateActionButtons(id, modUpdate)
                         for _, b in ipairs(updateBtns) do table.insert(actionRow, b) end
                     end
                     if #actionRow > 0 then
@@ -417,6 +566,26 @@ exports.create = function(host, uiManager, autoUpdater, devTools, windowManager,
                         table.insert(regularCards, card)
                     end
                 end
+            end
+        end
+
+        for _, f in ipairs(snapshot.regionFailures or {}) do
+            local modId = tostring(f.modId or "")
+            local region = tostring(f.region or "")
+            local reason = tostring(f.reason or "")
+            local haystack = string.lower(modId .. " " .. region .. " " .. reason)
+            if not authoringIds[modId] and not shownRegionFailure[modId]
+                and (needle == "" or string.find(haystack, needle, 1, true)) then
+                table.insert(regularCards, UiKit.Panel({
+                    id = "region_failure_" .. modId,
+                    children = {
+                        UiKit.Row({
+                            UiKit.Title(modId .. (region ~= "" and (" (" .. region .. ")") or "")),
+                            UiKit.Badge(t.statusFailed, UiKit.Tones.Danger),
+                        }),
+                        UiKit.Text(reason),
+                    },
+                }))
             end
         end
 
@@ -618,20 +787,31 @@ exports.create = function(host, uiManager, autoUpdater, devTools, windowManager,
         end
 
         if manualModalMod ~= nil then
+            local details = {
+                UiKit.Text("Target Component: " .. manualModalMod.modId),
+                UiKit.Text("Latest Version: " .. tostring(manualModalMod.version or "latest")),
+            }
+            if type(manualModalMod.installError) == "string" and #manualModalMod.installError > 0 then
+                table.insert(details, UiKit.Text("Install note: " .. truncateUtf8(manualModalMod.installError, 512)))
+            end
+            if type(manualModalMod.releaseNotes) == "string" and #manualModalMod.releaseNotes > 0 then
+                table.insert(details, UiKit.MutedText("Release Notes: " .. truncateUtf8(manualModalMod.releaseNotes, 1024)))
+            end
+            if type(manualModalMod.url) == "string" and #manualModalMod.url > 0 then
+                table.insert(details, UiKit.MutedText("URL: " .. manualModalMod.url))
+            end
+            local manualBody = {
+                UiKit.Notice(t.manualInstructions),
+                UiKit.Panel({ children = details }),
+            }
+            if type(feedbackMsg) == "string" and #feedbackMsg > 0 then
+                table.insert(manualBody, 1, UiKit.Notice(feedbackMsg))
+            end
             return UiKit.Modal({
                 id = "manual_update_modal",
                 title = t.manualModalTitle,
                 closeAction = "close_manual_modal",
-                body = {
-                    UiKit.Notice(t.manualInstructions),
-                    UiKit.Panel({
-                        children = {
-                            UiKit.Text("Target Component: " .. manualModalMod.modId),
-                            UiKit.Text("Latest Version: " .. manualModalMod.version),
-                            UiKit.MutedText("URL: " .. manualModalMod.url),
-                        },
-                    }),
-                },
+                body = manualBody,
                 footer = {
                     UiKit.PrimaryButton({
                         id = "open_browser_btn",
@@ -665,6 +845,14 @@ exports.create = function(host, uiManager, autoUpdater, devTools, windowManager,
         local action = ev.action
         local targetId = ev.targetId
 
+        if action == "dismiss_load_failure" then
+            local loadFailure = snapshot.loadFailure
+            if type(loadFailure) == "table" then
+                dismissedLoadFailureSeq = loadFailure.sequence
+            end
+            syncPatches(true)
+            return
+        end
         if action == "close_mods" then
             modalOpen = false
             feedbackMsg = nil
@@ -674,17 +862,37 @@ exports.create = function(host, uiManager, autoUpdater, devTools, windowManager,
         end
         if action == "close_manual_modal" then
             manualModalMod = nil
+            feedbackMsg = nil
             syncPatches(true)
             return
         end
         if action == "open_manual_url" and manualModalMod then
+            local url = manualModalMod.url
+            local opened = false
             if autoUpdater and type(autoUpdater.openManualInstallUrl) == "function" then
-                autoUpdater.openManualInstallUrl(manualModalMod.url)
+                local ok, result = pcall(autoUpdater.openManualInstallUrl, url)
+                opened = ok and result ~= false
+            end
+            if not opened and hostSystem and type(hostSystem.openUrl) == "function" and isSafeHttpsUrl(url) then
+                local ok, result = pcall(hostSystem.openUrl, url)
+                opened = ok and result ~= false
+            end
+            if not opened then
+                feedbackMsg = "Could not open the download page."
+                syncPatches(true)
             end
             return
         end
         if action == "refresh_mods" then
             feedbackMsg = nil
+            if hostMods and type(hostMods.refresh) == "function" then
+                local ok, res = pcall(hostMods.refresh)
+                if ok and type(res) == "table" and res.ok == false then
+                    feedbackMsg = tostring(res.error or "Failed refreshing mods")
+                elseif not ok then
+                    feedbackMsg = tostring(res)
+                end
+            end
             fetchSnapshot()
             if autoUpdater and type(autoUpdater.checkAll) == "function" then
                 autoUpdater.checkAll(snapshot.authoringMods)
@@ -701,18 +909,21 @@ exports.create = function(host, uiManager, autoUpdater, devTools, windowManager,
                 manualModalMod = {
                     modId = mId,
                     version = "latest",
-                    url = "https://github.com/SimCity13-Modders/Simoder",
+                    url = manualUrlFor(mId, nil),
                 }
             end
+            feedbackMsg = nil
             syncPatches(true)
             return
         end
         if action == "exec_update" then
             local spec = targetId and actionMap[targetId] or nil
             if spec and spec.kind == "exec_update" and autoUpdater then
-                local ok, err = autoUpdater.performUpdate(spec.modId, spec.url, spec.targetDir)
+                local ok, err, result = autoUpdater.performUpdate(spec.modId)
                 if ok then
-                    feedbackMsg = "Successfully updated " .. spec.modId .. "! HotReload applied."
+                    local installedVersion = type(result) == "table" and result.version or nil
+                    local versionSuffix = (type(installedVersion) == "string" and #installedVersion > 0) and (" to v" .. installedVersion) or ""
+                    feedbackMsg = "Successfully updated " .. spec.modId .. versionSuffix .. ". Reload or restart to apply."
                 else
                     feedbackMsg = "Update failed: " .. tostring(err)
                 end
@@ -837,6 +1048,7 @@ exports.create = function(host, uiManager, autoUpdater, devTools, windowManager,
             activeRegion = nil
             regionOverrides = {}
             modalOpen = true
+            manualModalMod = nil
             feedbackMsg = nil
             fetchSnapshot()
             syncPatches(true)
@@ -850,6 +1062,7 @@ exports.create = function(host, uiManager, autoUpdater, devTools, windowManager,
             activeRegion = { id = regId, name = regName }
             activeTab = "mods"
             modalOpen = true
+            manualModalMod = nil
             feedbackMsg = nil
             fetchSnapshot()
             fetchRegionOverrides()
@@ -877,9 +1090,38 @@ exports.create = function(host, uiManager, autoUpdater, devTools, windowManager,
         end
 
         local triggerTargets = {
-            { id = "mods-trigger-launcher", view = "launcher.menu" },
-            { id = "mods-trigger-main", view = "main.menu" },
-            { id = "mods-trigger-ingame", view = "ingame.options" },
+            {
+                id = "mods-trigger-launcher",
+                view = "launcher.menu",
+                node = UiKit.PlayButton({
+                    id = "mods_trigger_btn",
+                    appearance = { height = 32 },
+                    anchor = { target = UiKit.GameUi.Launcher.ViewUpdates, placement = "after", gap = 8, align = "center" },
+                    label = t.triggerLabel,
+                    badge = badgeText,
+                    action = "open_mods",
+                }),
+            },
+            {
+                id = "mods-trigger-main",
+                view = "main.menu",
+                node = UiKit.PlayButton({
+                    id = "mods_trigger_btn",
+                    label = t.triggerLabel,
+                    badge = badgeText,
+                    action = "open_mods",
+                }),
+            },
+            {
+                id = "mods-trigger-ingame",
+                view = "ingame.options",
+                node = UiKit.MenuButton({
+                    id = "mods_trigger_btn",
+                    label = t.triggerLabel,
+                    badge = badgeText,
+                    action = "open_mods",
+                }),
+            },
         }
         for _, item in ipairs(triggerTargets) do
             uiManager.registerPatch({
@@ -890,15 +1132,7 @@ exports.create = function(host, uiManager, autoUpdater, devTools, windowManager,
                 slot = "menu.actions",
                 op = "append",
                 priority = 100,
-                node = UiKit.Button({
-                    id = "mods_trigger_btn",
-                    source = item.view == "launcher.menu" and UiKit.GameUi.MainMenu.PlayButton or nil,
-                    appearance = item.view == "launcher.menu" and { height = 32 } or nil,
-                    anchor = item.view == "launcher.menu" and { target = UiKit.GameUi.Launcher.ViewUpdates, placement = "after", gap = 8, align = "center" } or nil,
-                    label = t.triggerLabel,
-                    badge = badgeText,
-                    action = "open_mods",
-                }),
+                node = item.node,
             }, handleTriggerEvent)
         end
 
@@ -932,12 +1166,32 @@ exports.create = function(host, uiManager, autoUpdater, devTools, windowManager,
         else
             uiManager.removePatch(BASE_MOD_ID, "mods-modal")
         end
+
+        local loadFailure = activeLoadFailure()
+        if loadFailure ~= nil then
+            uiManager.registerPatch({
+                patchId = "load-failure-modal",
+                ownerModId = BASE_MOD_ID,
+                ownerGeneration = BASE_GENERATION,
+                view = "*",
+                slot = "modal.overlay",
+                op = "replace_slot",
+                target = "load_failure_modal",
+                priority = 0,
+                node = loadFailureModalNode(loadFailure),
+            }, handleModalEvent)
+        else
+            uiManager.removePatch(BASE_MOD_ID, "load-failure-modal")
+        end
     end
 
     local function tick()
         if stopped then return nil end
         if windowManager and type(windowManager.pollAndDispatch) == "function" then
             windowManager.pollAndDispatch()
+        end
+        if consent and type(consent.tick) == "function" then
+            pcall(consent.tick)
         end
         fetchSnapshot()
         if uiManager then
@@ -984,6 +1238,41 @@ exports.create = function(host, uiManager, autoUpdater, devTools, windowManager,
             if uiManager then uiManager.flush() end
         end,
         isModalOpen = function() return modalOpen end,
+        --[[ @summary Host/MCP seam: open an MCP consent prompt; returns consent id or nil, error. ]]
+        requestConsent = function(spec)
+            if consent and type(consent.request) == "function" then
+                return consent.request(spec)
+            end
+            return nil, "consent-unavailable"
+        end,
+        --[[ @summary Host/MCP seam: poll a consent receipt without blocking. ]]
+        consentStatus = function(id)
+            if consent and type(consent.status) == "function" then
+                return consent.status(id)
+            end
+            return nil, "consent-unavailable"
+        end,
+        --[[ @summary Host/MCP seam: consume an allowed grant once for the expected city. ]]
+        consumeConsent = function(id, expected)
+            if consent and type(consent.consume) == "function" then
+                return consent.consume(id, expected)
+            end
+            return nil, "consent-unavailable"
+        end,
+        --[[ @summary Host/MCP seam: revoke pending/allowed grants (city change, menu, reload). ]]
+        revokeConsents = function(reason)
+            if consent and type(consent.revokeAll) == "function" then
+                return consent.revokeAll(reason)
+            end
+            return false
+        end,
+        --[[ @summary Host seam: report phase/region/city identity changes to revoke stale consent. ]]
+        observeConsentContext = function(context)
+            if consent and type(consent.observeContext) == "function" then
+                return consent.observeContext(context)
+            end
+            return false
+        end,
         stop = stop,
     })
 end

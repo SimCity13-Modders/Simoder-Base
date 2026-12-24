@@ -1,7 +1,9 @@
---[[ @summary Create mod-local presentation over private native origin-bound transport. ]]
-local TaskFacade = require("./task-facade")
-local Capability = require("./capability")
-local UiKit = require("./ui-kit")
+--[[ @summary Legacy pre-0.4 mod-local facade over private native origin-bound transport. ]]
+-- The 0.4 Simoder host builds the per-mod `api` table natively and does not compile or expose this
+-- facade or a `base` global; it lives under tests/ for legacy contract tests only and is not packaged.
+local TaskFacade = require("./lib/task-facade")
+local Capability = require("./lib/capability")
+local UiKit = require("./lib/ui-kit")
 local Facade = {}
 local knownCapabilities = table.freeze({
     ["game.read"] = true,

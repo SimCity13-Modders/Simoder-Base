@@ -1,5 +1,6 @@
 --[[ @summary Start the actual project-authored critical service graph using private host capabilities. ]]
 local Dag = require("./lib/dag")
+local Budgets = require("./lib/budgets")
 local Values = require("./services/values")
 local Tasks = require("./services/tasks")
 local Lifecycle = require("./services/lifecycle")
@@ -13,6 +14,7 @@ local DevTools = require("./services/dev-tools")
 local WindowManager = require("./services/window-manager")
 local KeybindDispatcher = require("./services/keybind-dispatcher")
 local ModsUi = require("./services/mods-ui")
+local Consent = require("./services/consent")
 local controller = nil
 local exports = {}
 
@@ -20,6 +22,7 @@ local exports = {}
 exports.onEnable = function()
     if controller then error("BASE_ALREADY_STARTED", 0) end
     local host = __simoder_base
+    local budgets = Budgets.create(host)
     --[[ @summary Stop an initialized semantic service. @param service Dependency-owned service. ]]
     local function stop(service) service.stop() end
     controller = Dag.start({
@@ -30,7 +33,7 @@ exports.onEnable = function()
         { id = "lifecycle", dependencies = { "values" }, critical = true,
             start = function() return Lifecycle.create(host) end, stop = stop },
         { id = "registry", dependencies = { "tasks", "lifecycle" }, critical = true,
-            start = function() return Registry.create(host) end, stop = stop },
+            start = function() return Registry.create(host, budgets) end, stop = stop },
         { id = "runtime-manager", dependencies = { "registry", "tasks", "lifecycle" }, critical = true,
             start = function(dependencies)
                 local manager = RuntimeManager.create(host, dependencies)
@@ -39,7 +42,7 @@ exports.onEnable = function()
             end, stop = stop },
         { id = "ui-manager", dependencies = { "registry" }, critical = false,
             start = function(dependencies)
-                return UiManager.create(host, dependencies.registry)
+                return UiManager.create(host, dependencies.registry, budgets)
             end, stop = stop },
         { id = "auto-updater", dependencies = {}, critical = false,
             start = function()
@@ -65,7 +68,17 @@ exports.onEnable = function()
             start = function()
                 return KeybindDispatcher.create()
             end, stop = stop },
-        { id = "mods-ui", dependencies = { "ui-manager", "auto-updater", "i18n", "dev-tools", "window-manager" }, critical = false,
+        { id = "consent", dependencies = { "ui-manager", "i18n", "lifecycle" }, critical = false,
+            start = function(dependencies)
+                return Consent.create(
+                    host,
+                    dependencies["ui-manager"],
+                    dependencies["i18n"],
+                    dependencies["lifecycle"],
+                    { budgets = budgets }
+                )
+            end, stop = stop },
+        { id = "mods-ui", dependencies = { "ui-manager", "auto-updater", "i18n", "dev-tools", "window-manager", "consent" }, critical = false,
             start = function(dependencies)
                 return ModsUi.create(
                     host,
@@ -73,7 +86,8 @@ exports.onEnable = function()
                     dependencies["auto-updater"],
                     dependencies["dev-tools"],
                     dependencies["window-manager"],
-                    dependencies["i18n"]
+                    dependencies["i18n"],
+                    dependencies["consent"]
                 )
             end, stop = stop },
         { id = "gallery-catalog", dependencies = { "mod-interfaces" }, critical = false,
@@ -97,7 +111,7 @@ exports.onEnable = function()
                 end
                 return { stop = function() end }
             end, stop = stop },
-    }, { "values", "tasks", "lifecycle", "registry", "runtime-manager" })
+    }, { "values", "tasks", "lifecycle", "registry", "runtime-manager" }, { budgets = budgets })
     exports.services = table.freeze({
         values = controller.get("values"), tasks = controller.get("tasks"),
         lifecycle = controller.get("lifecycle"), registry = controller.get("registry"),
@@ -110,6 +124,7 @@ exports.onEnable = function()
         ["window-manager"] = controller.get("window-manager"),
         ["keybind-dispatcher"] = controller.get("keybind-dispatcher"),
         ["mods-ui"] = controller.get("mods-ui"),
+        consent = controller.get("consent"),
     })
 end
 

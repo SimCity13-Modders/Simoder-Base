@@ -1,9 +1,11 @@
 --[[ @summary Exercise the DAG with synthetic services only, through the isolated Core host. ]]
 local Dag = require("./lib/dag")
+local Budgets = require("./lib/budgets")
+local Limits = require("./limits")
 
 --[[ @summary Assert a structural failure causes no factory effects. @param modules Candidate graph. @param code Expected diagnostic. @param required Optional mandatory identifiers. ]]
-local function rejects(modules, code, required)
-    local ok, diagnostic = pcall(Dag.start, modules, required or {})
+local function rejects(modules, code, required, options)
+    local ok, diagnostic = pcall(Dag.start, modules, required or {}, options)
     assert(not ok and string.find(tostring(diagnostic), code, 1, true), code)
 end
 
@@ -29,7 +31,7 @@ return {
         rejects({ module(string.rep("a", 65), {}, false, factory) }, "BASE_DAG_ID")
         local oversized = {}
         for index = 1, 65 do oversized[index] = module("a", {}, false, factory) end
-        rejects(oversized, "BASE_DAG_ARRAY")
+        rejects(oversized, "BASE_DAG_LIMIT")
         assert(effects == 0)
 
         local order = {}
@@ -74,5 +76,29 @@ return {
         }, "BASE_DAG_CRITICAL:d")
         assert(table.concat(unwound, ",") == "b,a")
         rejects({ module("a", {}, true, function() return nil end) }, "BASE_DAG_CRITICAL:a")
+
+        -- DAG node/id budgets resolve from host configuration and over-limit rejections are observable.
+        local defaults = Budgets.create(nil)
+        assert(defaults.source == "defaults" and defaults.dag.modules == 64 and defaults.dag.idLength == 64)
+        local configured = Budgets.create({ config = { base = { limits = { dag = { modules = 2, idLength = 8 } } } } })
+        assert(configured.source == "host" and configured.dag.modules == 2 and configured.dag.idLength == 8)
+        local overLimit = {
+            module("a", {}, false, factory),
+            module("b", {}, false, factory),
+            module("c", {}, false, factory),
+        }
+        rejects(overLimit, "BASE_DAG_LIMIT", {}, { budgets = configured })
+        rejects({ module("a", { "b", "c", "d" }, false, factory) }, "BASE_DAG_LIMIT", {}, { budgets = configured })
+        rejects({ module("too-long-id", {}, false, factory) }, "BASE_DAG_ID", {}, { budgets = configured })
+        local configuredReport = configured.report()
+        assert(configuredReport.violations["dag.limit"] == 2, "over-limit DAG entries must be counted")
+        assert(configuredReport.violations["dag.id"] == 1, "over-length DAG identifiers must be counted")
+        local allowed = Dag.start({ module("ab", {}, false, factory) }, {}, { budgets = configured })
+        assert(allowed.limits().modules == 2 and allowed.limits().idLength == 8)
+        assert(allowed.status("ab") == "running")
+        allowed.stop()
+
+        -- Host-provided budgets, bounded rejections and drop/truncation telemetry across Base services.
+        Limits.onEnable()
     end,
 }
